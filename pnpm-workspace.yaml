@@ -1,0 +1,5 @@
+minimumReleaseAgeExclude:
+  - '@anthropic-ai/sdk@1.23.0'
+allowBuilds:
+  core-js-pure: false
+  workerd: true
