@@ -1,6 +1,8 @@
 import { bindings, defineConfig, exports } from "cf/config";
 
 const workerName = process.env.POC_WORKER_NAME ?? "discord-cma-poc";
+const publicOrigin = process.env.PUBLIC_BASE_URL;
+const hostname = publicOrigin ? new URL(publicOrigin).hostname : "";
 
 export default defineConfig({
   worker: {
@@ -8,6 +10,7 @@ export default defineConfig({
     entrypoint: "./src/index.ts",
     compatibilityDate: "2026-12-17",
     compatibilityFlags: ["nodejs_compat"],
+    domains: hostname && !hostname.endsWith(".workers.dev") ? [hostname] : [],
     env: {
       DISCORD_GATEWAY: bindings.durableObject({ worker: workerName, exportName: "DiscordGatewayDO" }),
       INGRESS: bindings.durableObject({ worker: workerName, exportName: "IngressAgent" }),
