@@ -124,7 +124,6 @@ export interface StoredCredentials {
  */
 export interface GatewayStatus {
   status: "connected" | "disconnected" | "connecting";
-  sessionId: string | null;
   connectedAt: string | null;
   sequence: number | null;
   reconnectAttempts: number;

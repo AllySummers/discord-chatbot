@@ -219,7 +219,6 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
         : state?.wsUrl
           ? "connecting"
           : "disconnected",
-      sessionId: state?.sessionId ?? null,
       connectedAt: state?.connectedAt ?? null,
       sequence: state?.sequence ?? null,
       reconnectAttempts: state?.reconnectAttempts ?? 0,
@@ -566,10 +565,10 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
       response = await fetch(wsUrl, {
         headers: { Upgrade: "websocket" },
       });
-    } catch (error) {
+    } catch {
       return {
         ok: false,
-        error: `websocket upgrade request failed: ${String(error)}`,
+        error: "websocket upgrade request failed",
         retryable: true,
       };
     }

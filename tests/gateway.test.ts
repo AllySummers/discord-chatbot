@@ -52,11 +52,15 @@ describe("gateway safeguards", () => {
     const getGatewayInfo = (gateway as unknown as { getGatewayInfo: (token: string) => Promise<unknown> }).getGatewayInfo.bind(gateway);
     expect(JSON.stringify(await getGatewayInfo("token"))).not.toContain("private-token");
 
+    const openWebSocket = (gateway as unknown as { openWebSocket: (url: string) => Promise<unknown> }).openWebSocket.bind(gateway);
+    expect(JSON.stringify(await openWebSocket("wss://example.com"))).not.toContain("private-token");
+
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     const dispatch = (gateway as unknown as { handleDispatch: (payload: unknown, state: object) => Promise<void> }).handleDispatch.bind(gateway);
     await dispatch({ t: "READY", d: { session_id: "private-session", user: { username: "private-name" } } }, {});
     expect(JSON.stringify(log.mock.calls)).not.toContain("private-session");
     expect(JSON.stringify(log.mock.calls)).not.toContain("private-name");
+    expect(JSON.stringify(await gateway.status())).not.toContain("private-session");
   });
 
   it("does not forward using legacy credentials without an independent secret", async () => {
