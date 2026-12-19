@@ -23,6 +23,16 @@ describe("gateway safeguards", () => {
     expect(storage.put).not.toHaveBeenCalled();
   });
 
+  it("requests only the Gateway intents needed for guild messages", async () => {
+    const { gateway, data } = setup();
+    data.set("credentials", { botToken: "token", webhookSecret: "separate", webhookUrl: "https://example.com" });
+    const send = vi.fn();
+    const internal = gateway as unknown as { upstream: { send: typeof send }; identifyOrResume: (state: object) => Promise<void> };
+    internal.upstream = { send };
+    await internal.identifyOrResume({ sessionId: null, sequence: null, identifyCooldownUntil: null, sessionStartRemaining: null });
+    expect(JSON.parse(send.mock.calls[0][0]).d.intents).toBe((1 << 0) | (1 << 9) | (1 << 15));
+  });
+
   it("rounds fractional alarm times up and rejects invalid numbers", async () => {
     const { gateway, storage } = setup();
     const setAlarm = (gateway as unknown as { setAlarm: (n: number) => Promise<void> }).setAlarm.bind(gateway);

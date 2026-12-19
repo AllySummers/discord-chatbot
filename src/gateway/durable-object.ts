@@ -74,17 +74,8 @@ type ConnectInternalResult =
   | { ok: true }
   | { ok: false; error: string; retryScheduled: boolean };
 
-/**
- * Discord Gateway Intents:
- * - GUILDS (1 << 0) — guild create/update/delete, role/channel events
- * - GUILD_MESSAGES (1 << 9) — message create/update/delete in guilds
- * - DIRECT_MESSAGES (1 << 12) — message create/update/delete in DMs
- * - MESSAGE_CONTENT (1 << 15) — message content in guild messages
- * - GUILD_MESSAGE_REACTIONS (1 << 10) — reaction add/remove in guilds
- * - DIRECT_MESSAGE_REACTIONS (1 << 13) — reaction add/remove in DMs
- */
-const GATEWAY_INTENTS =
-  (1 << 0) | (1 << 9) | (1 << 10) | (1 << 12) | (1 << 13) | (1 << 15);
+/** Request only guild messages and their content for the test channel. */
+const GATEWAY_INTENTS = (1 << 0) | (1 << 9) | (1 << 15);
 
 /**
  * Durable Object that maintains a persistent WebSocket connection to the
