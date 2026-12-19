@@ -11,6 +11,17 @@ export default defineConfig({
     compatibilityDate: '2026-12-17',
     compatibilityFlags: ['nodejs_compat'],
     domains: hostname && !hostname.endsWith('.workers.dev') ? [hostname] : [],
+    observability: {
+      enabled: true,
+      headSamplingRate: 1,
+      issues: { enabled: true },
+      logs: {
+        enabled: true,
+        headSamplingRate: 1,
+        persist: true,
+      },
+      traces: { enabled: true, headSamplingRate: 1 },
+    },
     env: {
       DISCORD_GATEWAY: bindings.durableObject({
         worker: workerName,

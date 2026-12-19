@@ -116,6 +116,63 @@ describe('private ingress', () => {
     });
   });
 
+  it('reports Discord permission denials without forwarding the raw message', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json(
+        { code: 50_001, message: 'Private response detail' },
+        { status: 403 },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const channel = '100000000000000001';
+    const ingress = new IngressAgent({} as DurableObjectState, {
+      ...env,
+      DISCORD_GUILD_ID: '100000000000000003',
+    });
+    ingress.onStart();
+    await expect(
+      ingress.runDiscordTool(
+        `discord:100000000000000003:${channel}`,
+        '100000000000000002',
+        'discord_get_channel',
+        {},
+      ),
+    ).resolves.toEqual({
+      content:
+        'Discord denied the bot access to this resource (HTTP 403, Discord code 50001).',
+      isError: true,
+    });
+  });
+
+  it('blocks Discord redirects with a Worker-compatible fetch option', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.redirect('https://example.invalid/never-follow'),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const guild = '100000000000000001';
+    const channel = '100000000000000002';
+    const ingress = new IngressAgent({} as DurableObjectState, {
+      ...env,
+      DISCORD_GUILD_ID: guild,
+    });
+    ingress.onStart();
+    await expect(
+      ingress.runDiscordTool(
+        `discord:${guild}:${channel}`,
+        '100000000000000003',
+        'discord_get_channel',
+        {},
+      ),
+    ).resolves.toEqual({
+      content: 'Discord rejected the request (HTTP 302).',
+      isError: true,
+    });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      `https://discord.com/api/v10/channels/${channel}`,
+      expect.objectContaining({ redirect: 'manual' }),
+    );
+  });
+
   it('ignores messages that do not mention the bot', async () => {
     const fetchMock = vi.fn(async () =>
       Response.json({ id: 'channel', guild_id: 'guild', type: 0 }),

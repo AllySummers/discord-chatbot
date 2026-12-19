@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDiscordRest } from '../src/discord-rest';
 import { runDiscordTool } from '../src/discord-tools';
 
 const guild = '100000000000000001';
@@ -23,7 +24,12 @@ const entry = {
   timestamp: '2026-01-01T00:00:00Z',
 };
 const run = (name: string, args: object) =>
-  runDiscordTool('token', guild, origin, trigger, name, args);
+  runDiscordTool(
+    createDiscordRest('token'),
+    { guildId: guild, currentChannel: origin, triggeringMessage: trigger },
+    name,
+    args,
+  );
 
 describe('Discord tools', () => {
   afterEach(() => vi.unstubAllGlobals());

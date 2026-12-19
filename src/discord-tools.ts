@@ -1,9 +1,9 @@
 import type Anthropic from '@anthropic-ai/sdk';
+import type { REST, RouteLike } from '@discordjs/rest';
 import {
   ChannelType,
   OverwriteType,
   PermissionFlagsBits,
-  RouteBases,
   Routes,
   type APIMessage,
   type RESTGetAPIChannelMessageResult,
@@ -132,13 +132,16 @@ export class DiscordToolError extends Error {
 }
 
 export const runDiscordTool = async (
-  token: string,
-  guildId: string,
-  currentChannel: string,
-  triggeringMessage: string,
+  rest: REST,
+  context: {
+    guildId: string;
+    currentChannel: string;
+    triggeringMessage: string;
+  },
   name: string,
   input: unknown,
 ): Promise<unknown> => {
+  const { guildId, currentChannel, triggeringMessage } = context;
   if (
     !snowflake.test(guildId) ||
     !snowflake.test(currentChannel) ||
@@ -155,33 +158,18 @@ export const runDiscordTool = async (
     throw new DiscordToolError(z.prettifyError(parsed.error));
   }
   const args = parsed.data;
-  const get = async <T>(path: string): Promise<T> => {
-    const response = await request(path, 'GET');
-    return response.json<T>();
-  };
-  const request = async (path: string, method: 'GET' | 'PUT') => {
-    const response = await fetch(`${RouteBases.api}${path}`, {
-      method,
-      headers: { Authorization: `Bot ${token}` },
-      signal: AbortSignal.timeout(5000),
-      redirect: 'error',
-    });
-    if (!response.ok) {
-      throw new DiscordToolError(
-        `Discord request failed (HTTP ${response.status}).`,
-      );
-    }
-    return response;
-  };
+  const get = async <T>(
+    route: RouteLike,
+    query?: URLSearchParams,
+  ): Promise<T> => (await rest.get(route, { query })) as T;
   if ('emoji' in args) {
     const { emoji: reaction } = args;
-    await request(
+    await rest.put(
       Routes.channelMessageOwnReaction(
         currentChannel,
         triggeringMessage,
         encodeURIComponent(reaction),
       ),
-      'PUT',
     );
     return { emoji: reaction, message_id: triggeringMessage };
   }
@@ -284,7 +272,8 @@ export const runDiscordTool = async (
   const query = new URLSearchParams({ limit: String(args.limit) });
   if (name === 'discord_list_pins') {
     const { items, has_more } = await get<RESTGetAPIChannelMessagesPinsResult>(
-      `${Routes.channelMessagesPins(channelId)}?${query}`,
+      Routes.channelMessagesPins(channelId),
+      query,
     );
     return {
       messages: items.map(({ message }) => summarize(message)),
@@ -295,7 +284,8 @@ export const runDiscordTool = async (
     query.set('before', triggeringMessage);
   }
   const messages = await get<RESTGetAPIChannelMessagesResult>(
-    `${Routes.channelMessages(channelId)}?${query}`,
+    Routes.channelMessages(channelId),
+    query,
   );
   return messages.map((message) => summarize(message));
 };

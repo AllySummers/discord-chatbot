@@ -376,7 +376,11 @@ export class Conversation extends DurableObject<Env> {
                 'default',
               ).runDiscordTool(job.thread_id, job.id, call.name, call.input);
             } catch {
-              result = { content: 'Discord tool failed.', isError: true };
+              console.error('discord: tool handler RPC failed');
+              result = {
+                content: 'The Worker could not reach the Discord tool handler.',
+                isError: true,
+              };
             }
             if (result.isError) {
               console.warn('discord: tool request rejected');

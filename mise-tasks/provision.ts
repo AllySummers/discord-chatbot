@@ -87,12 +87,13 @@ export const provision = async (
   save: (key: string, value: string) => void,
 ) => {
   const tools = agentTools;
-  let {environmentId} = options;
+  let { environmentId } = options;
   if (environmentId) {
     const environment = await client.beta.environments.retrieve(environmentId);
-    const {config} = environment;
-    if (config.type !== 'cloud')
-      {throw new Error('Existing environment is not a cloud environment');}
+    const { config } = environment;
+    if (config.type !== 'cloud') {
+      throw new Error('Existing environment is not a cloud environment');
+    }
     if (config.networking.type !== 'unrestricted') {
       await client.beta.environments.update(environmentId, {
         config: { type: 'cloud', networking: { type: 'unrestricted' } },
@@ -112,7 +113,7 @@ export const provision = async (
     environmentId = environment.id;
     save('CMA_ENVIRONMENT_ID', environmentId);
   }
-  let {memoryStoreId} = options;
+  let { memoryStoreId } = options;
   if (memoryStoreId) {
     await client.beta.memoryStores.retrieve(memoryStoreId);
   } else {
@@ -125,7 +126,7 @@ export const provision = async (
     memoryStoreId = memoryStore.id;
     save('CMA_MEMORY_STORE_ID', memoryStoreId);
   }
-  let {agentId} = options;
+  let { agentId } = options;
   if (agentId) {
     const agent = await client.beta.agents.retrieve(agentId);
     const toolset = agent.tools.find(
@@ -176,8 +177,7 @@ export const provision = async (
   } else {
     const agent = await client.beta.agents.create({
       name: `${options.name} test agent`,
-      description:
-        'AI-assisted — Tool: Codex; model: OpenAI/GPT-6; version: unavailable.',
+      description: 'AI agent for duckpond',
       model: options.model,
       system: options.prompt,
       tools,
@@ -193,8 +193,9 @@ const main = async () => {
     !process.env.ANTHROPIC_API_KEY ||
     !process.env.ANTHROPIC_MODEL ||
     !process.env.POC_WORKER_NAME
-  )
-    {throw new Error('Missing provisioning configuration');}
+  ) {
+    throw new Error('Missing provisioning configuration');
+  }
   const result = await provision(
     new Anthropic(),
     {

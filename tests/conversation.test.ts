@@ -75,6 +75,21 @@ const setup = (legacySession = false, signingKey?: string) => {
   };
 };
 
+const pauseForChannelLookup = async function* pauseForChannelLookup() {
+  yield {
+    id: 'pause',
+    type: 'session.status_idle',
+    stop_reason: { type: 'requires_action', event_ids: ['call'] },
+  };
+  yield {
+    id: 'call',
+    type: 'agent.custom_tool_use',
+    name: 'discord_get_channel',
+    input: {},
+  };
+  yield { id: 'input', type: 'user.message' };
+};
+
 describe('durable CMA conversation', () => {
   afterEach(() => {
     vi.clearAllMocks();
@@ -83,20 +98,6 @@ describe('durable CMA conversation', () => {
   });
 
   it('answers a webhook tool pause once and posts only after the resumed turn ends', async () => {
-    const pause = async function* () {
-      yield {
-        id: 'pause',
-        type: 'session.status_idle',
-        stop_reason: { type: 'requires_action', event_ids: ['call'] },
-      };
-      yield {
-        id: 'call',
-        type: 'agent.custom_tool_use',
-        name: 'discord_get_channel',
-        input: {},
-      };
-      yield { id: 'input', type: 'user.message' };
-    };
     const answered = async function* () {
       yield {
         id: 'result',
@@ -135,7 +136,7 @@ describe('durable CMA conversation', () => {
       yield { id: 'input', type: 'user.message' };
     };
     mocks.list
-      .mockImplementationOnce(pause)
+      .mockImplementationOnce(pauseForChannelLookup)
       .mockImplementationOnce(answered)
       .mockImplementationOnce(finished);
     const { conversation, db, postReply, runDiscordTool } = setup(false, 'key');
@@ -177,6 +178,34 @@ describe('durable CMA conversation', () => {
       'trigger',
       'Channel found',
     );
+    db.close();
+  });
+
+  it('reports a Worker RPC failure separately from a Discord rejection', async () => {
+    mocks.list.mockImplementationOnce(pauseForChannelLookup);
+    const { conversation, db, runDiscordTool } = setup(false, 'key');
+    vi.spyOn(console, 'error').mockImplementation(() => {
+      /* empty */
+    });
+    runDiscordTool.mockRejectedValueOnce(new Error('Internal RPC detail'));
+    await conversation.enqueue('trigger', 'thread', 'user', 'Find the topic');
+    await conversation.alarm();
+    await conversation.onSessionEvent('session', false);
+    expect(mocks.send).toHaveBeenLastCalledWith('session', {
+      events: [
+        {
+          type: 'user.custom_tool_result',
+          custom_tool_use_id: 'call',
+          is_error: true,
+          content: [
+            {
+              type: 'text',
+              text: 'The Worker could not reach the Discord tool handler.',
+            },
+          ],
+        },
+      ],
+    });
     db.close();
   });
 

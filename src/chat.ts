@@ -3,6 +3,7 @@ import { createDiscordAdapter, type DiscordAdapter } from '@chat-adapter/discord
 import { Agent } from 'agents';
 import { createChatSdkState } from 'agents/chat-sdk';
 import { Chat, type Logger, type Message, type Thread } from 'chat';
+import { createDiscordRest, describeDiscordRestError } from './discord-rest';
 import { DiscordToolError, runDiscordTool } from './discord-tools';
 import type { Env } from './env';
 import { isAllowedMessage } from './policy';
@@ -14,6 +15,7 @@ const discordChannelUrl = (channelId: string) =>
 export class IngressAgent extends Agent<Env> {
   private chat!: Chat;
   private discord!: DiscordAdapter;
+  private discordRest?: ReturnType<typeof createDiscordRest>;
   private errors = new AsyncLocalStorage<{ failed: boolean }>();
 
   public onStart() {
@@ -73,22 +75,38 @@ export class IngressAgent extends Agent<Env> {
     name: string,
     input: unknown,
   ): Promise<{ content: string; isError: boolean }> {
-    const { channelId } = this.discord.decodeThreadId(threadId);
     try {
+      const { channelId } = this.discord.decodeThreadId(threadId);
+      this.discordRest ??= createDiscordRest(this.env.DISCORD_BOT_TOKEN);
+      // REST clears its token on a 401. Keep the Worker binding authoritative.
+      this.discordRest.setToken(this.env.DISCORD_BOT_TOKEN);
       const value = await runDiscordTool(
-        this.env.DISCORD_BOT_TOKEN,
-        this.env.DISCORD_GUILD_ID,
-        channelId,
-        messageId,
+        this.discordRest,
+        {
+          guildId: this.env.DISCORD_GUILD_ID,
+          currentChannel: channelId,
+          triggeringMessage: messageId,
+        },
         name,
         input,
       );
       return { content: JSON.stringify(value), isError: false };
     } catch (error) {
-      if (error instanceof DiscordToolError) {
-        return { content: error.message, isError: true };
+      const detail =
+        error instanceof DiscordToolError
+          ? error.message
+          : describeDiscordRestError(error);
+      if (detail) {
+        return { content: detail, isError: true };
       }
-      throw error;
+      console.error('discord: unexpected error in tool handler', {
+        type: error instanceof TypeError ? 'TypeError' : 'unexpected',
+      });
+      return {
+        content:
+          'The Discord tool handler failed before it could return a result.',
+        isError: true,
+      };
     }
   }
 
