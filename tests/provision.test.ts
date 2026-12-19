@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type Anthropic from '@anthropic-ai/sdk';
-import { provision } from '../scripts/provision';
+import { provision } from '../mise-tasks/provision';
 
 const options = { name: 'test', model: 'model', prompt: 'prompt' };
 const environment = {

@@ -1,3 +1,8 @@
+#!/usr/bin/env -S node --env-file=.env.deploy
+//MISE description = "Create or update the dedicated managed agent and environment"
+//MISE env.ANTHROPIC_MODEL = { required = true }
+//MISE env.POC_WORKER_NAME = { required = true }
+
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import Anthropic from '@anthropic-ai/sdk';

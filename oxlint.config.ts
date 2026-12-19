@@ -110,7 +110,7 @@ export default defineConfig({
       },
     },
     {
-      files: ['scripts/**/*.ts'],
+      files: ['mise-tasks/**/*.ts'],
       rules: {
         'import/extensions': ['error', 'always', { ignorePackages: true }],
       },

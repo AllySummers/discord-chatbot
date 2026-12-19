@@ -35,12 +35,6 @@ run = '''
 cf deploy {% if usage.dry_run %}--dry-run{% else %}--secrets-file .env.deploy{% endif %}
 '''
 
-[tasks.provision]
-description = "Create or update the dedicated managed agent and environment"
-env.ANTHROPIC_MODEL = { required = true }
-env.POC_WORKER_NAME = { required = true }
-run = "node --env-file=.env.deploy scripts/provision.ts"
-
 [tasks.lint]
 tags = ["checks"]
 description = "Lint the entire repo"
