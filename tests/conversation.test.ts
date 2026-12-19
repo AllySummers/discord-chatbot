@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock(import('@anthropic-ai/sdk'), () => ({
   default: class {
-    beta = {
+    public beta = {
       sessions: {
         create: mocks.create,
         events: { send: mocks.send, list: mocks.list },
@@ -28,7 +28,7 @@ const setup = () => {
       return { toArray: () => rows, one: () => rows[0] };
     },
   };
-  const postReply = vi.fn(async () => {});
+  const postReply = vi.fn(async () => { /* empty */ });
   const env = {
     ANTHROPIC_API_KEY: 'key',
     CMA_AGENT_ID: 'agent',
@@ -121,7 +121,7 @@ describe('durable CMA conversation', () => {
 
   it('does not resubmit an input after an ambiguous submission failure', async () => {
     mocks.send.mockRejectedValueOnce(new Error('network'));
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => { /* empty */ });
     const { conversation, db, postReply } = setup();
     await conversation.enqueue('one', 'thread', 'user', 'first');
     await conversation.alarm();

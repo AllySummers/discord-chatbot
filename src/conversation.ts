@@ -41,7 +41,7 @@ export class Conversation extends DurableObject<Env> {
     });
   }
 
-  async enqueue(
+  public async enqueue(
     id: string,
     threadId: string,
     userId: string,
@@ -66,7 +66,7 @@ export class Conversation extends DurableObject<Env> {
       {await this.ctx.storage.setAlarm(Date.now() + 1000);}
   }
 
-  async alarm(): Promise<void> {
+  public async alarm(): Promise<void> {
     if (this.busy) {return;}
     this.busy = true;
     try {
@@ -186,14 +186,14 @@ export class Conversation extends DurableObject<Env> {
     }
     const marker = events.findIndex((event) => event.id === job.event_id);
     if (marker === -1) {return;}
-    const turn = events.slice(0, marker).reverse();
+    const turn = events.slice(0, marker).toReversed();
     let finish = turn.length - 1;
     while (
       finish >= 0 &&
       turn[finish].type !== 'session.status_idle' &&
       turn[finish].type !== 'session.status_terminated'
     )
-      {finish--;}
+      {finish -= 1;}
     if (finish < 0) {return;}
     const final = turn[finish];
     const text =

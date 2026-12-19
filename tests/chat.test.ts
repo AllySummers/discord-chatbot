@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock(import('agents'), () => ({
   Agent: class {
-    env: unknown;
+    public env: unknown;
     constructor(_ctx: unknown, env: unknown) {
       this.env = env;
     }
@@ -24,10 +24,10 @@ vi.mock(import('chat'), () => ({
     constructor(config: { logger: { error: (...args: unknown[]) => void } }) {
       mocks.logger = config.logger;
     }
-    webhooks = { discord: mocks.webhook };
-    onNewMessage = () => {};
-    onNewMention = () => {};
-    onSubscribedMessage = () => {};
+    public webhooks = { discord: mocks.webhook };
+    public onNewMessage = () => { /* empty */ };
+    public onNewMention = () => { /* empty */ };
+    public onSubscribedMessage = () => { /* empty */ };
   },
 }));
 
@@ -105,7 +105,7 @@ describe('private ingress', () => {
         Response.json({ id: 'channel', guild_id: 'guild', type: 0 }),
       ),
     );
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'error').mockImplementation(() => { /* empty */ });
     const ingress = new IngressAgent({} as DurableObjectState, env);
     ingress.onStart();
     mocks.webhook.mockImplementation(async () => {

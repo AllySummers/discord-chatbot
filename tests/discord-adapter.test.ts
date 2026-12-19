@@ -9,8 +9,8 @@ const memoryState = (): StateAdapter => {
   const lists = new Map<string, unknown[]>();
   const subscriptions = new Set<string>();
   return {
-    connect: async () => {},
-    disconnect: async () => {},
+    connect: async () => { /* empty */ },
+    disconnect: async () => { /* empty */ },
     get: async <T>(key: string) => (cache.get(key) as T | undefined) ?? null,
     set: async (key, value) => {
       cache.set(key, value);

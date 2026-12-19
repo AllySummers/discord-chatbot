@@ -77,7 +77,7 @@ type ConnectInternalResult =
   | { ok: false; error: string; retryScheduled: boolean };
 
 /** Request only guild messages and their content for the test channel. */
-const GATEWAY_INTENTS = (1 << 0) | (1 << 9) | (1 << 15);
+const GATEWAY_INTENTS = (Math.trunc(1)) | (1 << 9) | (1 << 15);
 
 /**
  * Durable Object that maintains a persistent WebSocket connection to the
@@ -126,9 +126,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
    */
   private messageQueue: Promise<void> = Promise.resolve();
 
-  constructor(ctx: DurableObjectState, env: TEnv) {
-    super(ctx, env);
-  }
+  
 
   // -- Public RPC methods --------------------------------------------------
 
@@ -143,7 +141,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
    * @returns `{ status: "connecting" }` on success, `{ error: string }` on
    *   failure.
    */
-  async start(
+  public async start(
     credentials: GatewayCredentials,
   ): Promise<{ status: 'connecting' } | { error: string }> {
     if (!credentials.botToken || !credentials.webhookUrl) {
@@ -197,7 +195,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
    * Disconnect from the Discord Gateway. Closes the WebSocket and clears all
    * state.
    */
-  async disconnect(): Promise<{ status: 'disconnected' }> {
+  public async disconnect(): Promise<{ status: 'disconnected' }> {
     await this.disconnectInternal();
     await this.ctx.storage.delete(CREDENTIALS_KEY);
     this.cachedCredentials = null;
@@ -205,7 +203,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
   }
 
   /** Get the current Gateway connection status. */
-  async status(): Promise<GatewayStatus> {
+  public async status(): Promise<GatewayStatus> {
     const state = await this.loadState();
     return {
       status: this.upstream
@@ -223,7 +221,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
 
   /** Cloudflare alarms require finite integer epoch milliseconds. */
   private setAlarm = async (timestamp: number): Promise<void> => {
-    if (!Number.isFinite(timestamp)) {throw new Error('invalid alarm timestamp');}
+    if (!Number.isFinite(timestamp)) {throw new TypeError('invalid alarm timestamp');}
     await this.ctx.storage.setAlarm(Math.ceil(timestamp));
   };
 
@@ -244,7 +242,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
    * After that, the alarm is permanently lost. We catch all errors and
    * reschedule a fallback alarm to ensure recovery.
    */
-  async alarm(): Promise<void> {
+  public async alarm(): Promise<void> {
     try {
       await this.alarmInternal();
     } catch {
@@ -678,7 +676,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     const state = (await this.loadState()) ?? emptyState();
 
     // Track sequence number on every dispatch
-    if (payload.s != null) {
+    if (payload.s !== null) {
       state.sequence = payload.s;
       await this.saveState(state);
     }
@@ -1059,7 +1057,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
 
   private stopReconnecting = async (
     code: number,
-    reason: string,
+    _reason: string,
   ): Promise<void> => {
     const state = (await this.loadState()) ?? emptyState();
     const policy = classifyCloseCode(code);
@@ -1209,12 +1207,12 @@ const isPrivateIpv6 = (host: string): boolean => {
 };
 
 const isForwardedEventType = (t: string): t is ForwardedEventType => 
-  (FORWARDED_EVENT_TYPES as readonly string[]).includes(t)
+  (FORWARDED_EVENT_TYPES as ReadonlyArray<string>).includes(t)
 ;
 
 /** Convert wss:// to https:// for Cloudflare's fetch-based WebSocket upgrade */
 const toHttpUrl = (url: string): string => {
-  if (url.startsWith('wss://')) {return 'https://' + url.slice(6);}
-  if (url.startsWith('ws://')) {return 'http://' + url.slice(5);}
+  if (url.startsWith('wss://')) {return `https://${  url.slice(6)}`;}
+  if (url.startsWith('ws://')) {return `http://${  url.slice(5)}`;}
   return url;
 };

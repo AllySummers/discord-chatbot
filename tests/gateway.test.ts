@@ -8,7 +8,7 @@ const setup = () => {
     put: vi.fn(async (key: string, value: unknown) => {
       data.set(key, value);
     }),
-    setAlarm: vi.fn(async () => {}),
+    setAlarm: vi.fn(async () => { /* empty */ }),
   };
   const gateway = new DiscordGatewayDO(
     { storage } as unknown as DurableObjectState,
@@ -55,7 +55,7 @@ describe('gateway safeguards', () => {
       sessionStartRemaining: null,
     });
     expect(JSON.parse(send.mock.calls[0][0]).d.intents).toBe(
-      (1 << 0) | (1 << 9) | (1 << 15),
+      (Math.trunc(1)) | (1 << 9) | (1 << 15),
     );
   });
 
@@ -81,8 +81,8 @@ describe('gateway safeguards', () => {
         new Response('private response body', { status: 429 }),
     );
     vi.stubGlobal('fetch', fetchMock);
-    vi.stubGlobal('scheduler', { wait: async () => {} });
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal('scheduler', { wait: async () => { /* empty */ } });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => { /* empty */ });
     const forward = (
       gateway as unknown as {
         forwardEvent: (type: string, data: unknown) => Promise<void>;
@@ -124,7 +124,7 @@ describe('gateway safeguards', () => {
       JSON.stringify(await openWebSocket('wss://example.com')),
     ).not.toContain('private-token');
 
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => { /* empty */ });
     const dispatch = (
       gateway as unknown as {
         handleDispatch: (payload: unknown, state: object) => Promise<void>;
@@ -155,7 +155,7 @@ describe('gateway safeguards', () => {
     });
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => { /* empty */ });
     await (
       gateway as unknown as {
         forwardEvent: (type: string, data: unknown) => Promise<void>;

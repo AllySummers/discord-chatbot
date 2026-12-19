@@ -11,12 +11,12 @@ export class IngressAgent extends Agent<Env> {
   private chat!: Chat;
   private errors = new AsyncLocalStorage<{ failed: boolean }>();
 
-  onStart() {
+  public onStart() {
     const logger: Logger = {
       child: () => logger,
-      debug: () => {},
-      info: () => {},
-      warn: () => {},
+      debug: () => { /* empty */ },
+      info: () => { /* empty */ },
+      warn: () => { /* empty */ },
       error: () => {
         const context = this.errors.getStore();
         if (context) {context.failed = true;}
@@ -58,12 +58,12 @@ export class IngressAgent extends Agent<Env> {
     this.chat.onSubscribedMessage(reply);
   }
 
-  async postReply(threadId: string, text: string): Promise<void> {
+  public async postReply(threadId: string, text: string): Promise<void> {
     await this.chat.initialize();
     await this.chat.thread(threadId).post(text);
   }
 
-  async receive(event: unknown): Promise<number> {
+  public async receive(event: unknown): Promise<number> {
     if (!event || typeof event !== 'object') {return 400;}
     const envelope = event as {
       type?: unknown;

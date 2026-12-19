@@ -17,6 +17,6 @@ export const isAllowedMessage = (
     typeof message.id === 'string' &&
     typeof user.id === 'string' &&
     user.bot !== true &&
-    message.webhook_id == null
+    message.webhook_id === null
   );
 };
