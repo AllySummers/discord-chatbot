@@ -18,6 +18,7 @@ import {
 
 const STATE_KEY = "gateway_state";
 const CREDENTIALS_KEY = "credentials";
+const FORWARD_FAILURES_KEY = "forward_failures";
 
 /** Discord Gateway API version */
 const GATEWAY_VERSION = 10;
@@ -222,6 +223,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
       connectedAt: state?.connectedAt ?? null,
       sequence: state?.sequence ?? null,
       reconnectAttempts: state?.reconnectAttempts ?? 0,
+      forwardFailures: (await this.ctx.storage.get<number>(FORWARD_FAILURES_KEY)) ?? 0,
     };
   }
 
@@ -933,7 +935,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
    *
    * Uses the same protocol as `startGatewayListener()`:
    * - POST to the webhook URL
-    * - `x-discord-gateway-token` header (webhookSecret or botToken fallback)
+   * - `x-discord-gateway-token` header containing the independent webhook secret
    * - Body: `{ type: "GATEWAY_<EVENT>", timestamp, data }`
    *
    * Retries once on failure with a short delay.
@@ -943,7 +945,11 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     data: unknown,
   ): Promise<void> {
     const creds = await this.loadCredentials();
-    if (!creds) return;
+    if (!creds?.webhookSecret || creds.webhookSecret === creds.botToken) {
+      await this.recordForwardFailure();
+      console.error("discord-gateway: forwarding disabled: independent secret required");
+      return;
+    }
 
     const event: ForwardedGatewayEvent = {
       type: `GATEWAY_${eventType}`,
@@ -957,27 +963,24 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "x-discord-gateway-token": creds.webhookSecret ?? creds.botToken,
+            "x-discord-gateway-token": creds.webhookSecret,
           },
           body: JSON.stringify(event),
         });
 
         if (response.ok) return; // Success
 
-        const errorText = await response.text();
         console.error("discord-gateway: webhook forward failed", {
           type: event.type,
           status: response.status,
-          error: errorText,
           attempt: attempt + 1,
         });
 
-        // Don't retry on 4xx (client errors) — only retry on 5xx/network
-        if (response.status >= 400 && response.status < 500) return;
-      } catch (error) {
+        // Retry timeouts and rate limits as well as server failures.
+        if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) break;
+      } catch {
         console.error("discord-gateway: webhook forward error", {
           type: event.type,
-          error: String(error),
           attempt: attempt + 1,
         });
       }
@@ -987,6 +990,12 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
         await scheduler.wait(WEBHOOK_RETRY_DELAY_MS);
       }
     }
+    await this.recordForwardFailure();
+  }
+
+  private async recordForwardFailure(): Promise<void> {
+    const count = (await this.ctx.storage.get<number>(FORWARD_FAILURES_KEY)) ?? 0;
+    await this.ctx.storage.put(FORWARD_FAILURES_KEY, count + 1);
   }
 
   // -- Gateway URL resolution ----------------------------------------------

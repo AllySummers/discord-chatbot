@@ -128,6 +128,8 @@ export interface GatewayStatus {
   connectedAt: string | null;
   sequence: number | null;
   reconnectAttempts: number;
+  /** Number of events whose bounded forwarding attempts failed. */
+  forwardFailures: number;
 }
 
 /** /gateway/bot session start limits (Discord Gateway) */

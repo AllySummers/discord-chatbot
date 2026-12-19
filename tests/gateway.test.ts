@@ -1,0 +1,59 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DiscordGatewayDO } from "../src/gateway/durable-object";
+
+function setup() {
+  const data = new Map<string, unknown>();
+  const storage = {
+    get: vi.fn(async (key: string) => data.get(key)),
+    put: vi.fn(async (key: string, value: unknown) => { data.set(key, value); }),
+    setAlarm: vi.fn(async () => {}),
+  };
+  const gateway = new DiscordGatewayDO({ storage } as unknown as DurableObjectState, {});
+  return { gateway, storage, data };
+}
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+describe("gateway safeguards", () => {
+  it("rejects absent or reused forwarding secrets before storing credentials", async () => {
+    const { gateway, storage } = setup();
+    const credentials = { botToken: "token", webhookUrl: "https://example.com/hook", webhookSecret: "" };
+    expect(await gateway.start(credentials)).toHaveProperty("error");
+    expect(await gateway.start({ ...credentials, webhookSecret: "token" })).toHaveProperty("error");
+    expect(storage.put).not.toHaveBeenCalled();
+  });
+
+  it("rounds fractional alarm times up and rejects invalid numbers", async () => {
+    const { gateway, storage } = setup();
+    const setAlarm = (gateway as unknown as { setAlarm: (n: number) => Promise<void> }).setAlarm.bind(gateway);
+    await setAlarm(1234.25);
+    expect(storage.setAlarm).toHaveBeenCalledWith(1235);
+    await expect(setAlarm(Infinity)).rejects.toThrow("invalid alarm timestamp");
+  });
+
+  it("retries rate limits without logging response bodies and records failed delivery", async () => {
+    const { gateway, data } = setup();
+    data.set("credentials", { botToken: "token", webhookUrl: "https://example.com", webhookSecret: "separate" });
+    const fetchMock = vi.fn(async () => new Response("private response body", { status: 429 }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("scheduler", { wait: async () => {} });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const forward = (gateway as unknown as { forwardEvent: (type: string, data: unknown) => Promise<void> }).forwardEvent.bind(gateway);
+    await forward("MESSAGE_CREATE", { id: "123" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(data.get("forward_failures")).toBe(1);
+    expect(JSON.stringify(error.mock.calls)).not.toContain("private response body");
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toHaveProperty("x-discord-gateway-token", "separate");
+  });
+
+  it("does not forward using legacy credentials without an independent secret", async () => {
+    const { gateway, data } = setup();
+    data.set("credentials", { botToken: "token", webhookUrl: "https://example.com" });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await (gateway as unknown as { forwardEvent: (type: string, data: unknown) => Promise<void> }).forwardEvent("MESSAGE_CREATE", {});
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(data.get("forward_failures")).toBe(1);
+  });
+});
