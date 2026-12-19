@@ -1,0 +1,126 @@
+import Anthropic from "@anthropic-ai/sdk";
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "./env";
+import { createCmaClient } from "./cma";
+
+type Job = {
+  id: string;
+  thread_id: string;
+  user_id: string;
+  content: string;
+  phase: string;
+  event_id: string | null;
+  started_at: number;
+  reply: string | null;
+  attempts: number;
+};
+
+const POLL_MS = 5000;
+const MAX_RUN_MS = 15 * 60 * 1000;
+const ERROR_REPLY = "Sorry, I couldn't complete that request. Please try again.";
+
+/** One object per allowed Discord channel, with one CMA session and ordered work. */
+export class Conversation extends DurableObject<Env> {
+  private busy = false;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, user_id TEXT NOT NULL,
+        content TEXT NOT NULL, phase TEXT NOT NULL, event_id TEXT,
+        started_at INTEGER NOT NULL, reply TEXT, attempts INTEGER NOT NULL DEFAULT 0
+      )`);
+      ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS conversation (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL)");
+    });
+  }
+
+  async enqueue(id: string, threadId: string, userId: string, content: string): Promise<void> {
+    if (!id || !threadId || !userId || !content.trim() || content.length > 8000) throw new Error("Invalid message");
+    const sql = this.ctx.storage.sql;
+    const count = sql.exec<{ count: number }>("SELECT count(*) AS count FROM jobs").one().count;
+    if (count >= 10) throw new Error("Conversation queue is full");
+    sql.exec("INSERT OR IGNORE INTO jobs (id, thread_id, user_id, content, phase, started_at) VALUES (?, ?, ?, ?, 'queued', ?)", id, threadId, userId, content, Date.now());
+    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + 1000);
+  }
+
+  async alarm(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      await this.processNext();
+    } catch {
+      console.error("cma: conversation processing failed");
+    } finally {
+      this.busy = false;
+      if (this.ctx.storage.sql.exec("SELECT 1 FROM jobs LIMIT 1").toArray().length) {
+        await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
+      }
+    }
+  }
+
+  private processNext = async (): Promise<void> => {
+    const sql = this.ctx.storage.sql;
+    const job = sql.exec<Job>("SELECT * FROM jobs ORDER BY rowid LIMIT 1").toArray()[0];
+    if (!job) return;
+    const client = new Anthropic({ apiKey: this.env.ANTHROPIC_API_KEY, maxRetries: 0 });
+    const cma = createCmaClient(client, { agentId: this.env.CMA_AGENT_ID, environmentId: this.env.CMA_ENVIRONMENT_ID, maxCostCents: 25 });
+
+    if (job.phase === "reply") {
+      try {
+        await this.env.INGRESS.getByName("default").postReply(job.thread_id, job.reply ?? ERROR_REPLY);
+        sql.exec("DELETE FROM jobs WHERE id = ?", job.id);
+      } catch {
+        sql.exec("UPDATE jobs SET attempts = attempts + 1 WHERE id = ?", job.id);
+        if (job.attempts >= 2) { console.error("cma: failed to post reply"); sql.exec("DELETE FROM jobs WHERE id = ?", job.id); }
+      }
+      return;
+    }
+
+    // An interrupted API submission has an ambiguous outcome. Avoid submitting twice.
+    if (job.phase === "creating" || job.phase === "submitting") {
+      sql.exec("DELETE FROM conversation");
+      sql.exec("UPDATE jobs SET phase = 'reply', reply = ? WHERE id = ?", ERROR_REPLY, job.id);
+      return;
+    }
+
+    let sessionId = sql.exec<{ session_id: string }>("SELECT session_id FROM conversation WHERE id = 1").toArray()[0]?.session_id;
+    if (job.phase === "queued") {
+      if (!sessionId) {
+        sql.exec("UPDATE jobs SET phase = 'creating' WHERE id = ?", job.id);
+        const session = await cma.createSession();
+        sessionId = session.id;
+        sql.exec("INSERT OR REPLACE INTO conversation (id, session_id) VALUES (1, ?)", sessionId);
+      }
+      sql.exec("UPDATE jobs SET phase = 'submitting', started_at = ? WHERE id = ?", Date.now(), job.id);
+      const sent = await cma.sendMessage(sessionId, job.user_id, job.content);
+      const eventId = sent.data?.find((event) => event.type === "user.message")?.id;
+      if (!eventId) throw new Error("Missing input event ID");
+      sql.exec("UPDATE jobs SET phase = 'waiting', event_id = ?, content = '' WHERE id = ?", eventId, job.id);
+      return;
+    }
+
+    if (!sessionId || !job.event_id || Date.now() - job.started_at > MAX_RUN_MS) {
+      sql.exec("DELETE FROM conversation");
+      sql.exec("UPDATE jobs SET phase = 'reply', reply = ? WHERE id = ?", ERROR_REPLY, job.id);
+      return;
+    }
+    const events: Anthropic.Beta.Sessions.BetaManagedAgentsSessionEvent[] = [];
+    for await (const event of client.beta.sessions.events.list(sessionId, { order: "desc", limit: 100 })) {
+      events.push(event);
+      if (event.id === job.event_id || events.length >= 300) break;
+    }
+    const marker = events.findIndex((event) => event.id === job.event_id);
+    if (marker < 0) return;
+    const turn = events.slice(0, marker).reverse();
+    let finish = turn.length - 1;
+    while (finish >= 0 && turn[finish].type !== "session.status_idle" && turn[finish].type !== "session.status_terminated") finish--;
+    if (finish < 0) return;
+    const final = turn[finish];
+    const text = final.type === "session.status_idle" && final.stop_reason.type === "end_turn"
+      ? turn.slice(0, finish).flatMap((event) => event.type === "agent.message" ? event.content.filter((block) => block.type === "text").map((block) => block.text) : []).join("\n").trim()
+      : "";
+    const reply = text ? text.replaceAll("@", "@\u200b").slice(0, 1800) : ERROR_REPLY;
+    sql.exec("UPDATE jobs SET phase = 'reply', reply = ? WHERE id = ?", reply, job.id);
+  };
+}

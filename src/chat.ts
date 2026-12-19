@@ -2,7 +2,7 @@ import { Agent } from "agents";
 import { createChatSdkState } from "agents/chat-sdk";
 import { createDiscordAdapter } from "@chat-adapter/discord";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Chat, type Logger } from "chat";
+import { Chat, type Logger, type Message, type Thread } from "chat";
 import type { Env } from "./env";
 import { isAllowedMessage } from "./policy";
 
@@ -36,13 +36,20 @@ export class IngressAgent extends Agent<Env> {
       adapters: { discord },
       state: createChatSdkState({ parent: this }),
     });
-    // Fixed text avoids reflecting user input or triggering Discord mentions.
-    const reply = async (thread: { post: (message: string) => Promise<unknown> }) => {
-      await thread.post("Message received.");
+    const reply = async (thread: Thread, message: Message) => {
+      const raw = message.raw as { guild_id?: string; channel_id?: string };
+      if (!raw.guild_id || !raw.channel_id || !message.text.trim()) return;
+      const conversation = this.env.CONVERSATIONS.getByName(`${raw.guild_id}:${raw.channel_id}`);
+      await conversation.enqueue(message.id, thread.id, message.author.userId, message.text);
     };
     this.chat.onNewMessage(reply);
     this.chat.onNewMention(reply);
     this.chat.onSubscribedMessage(reply);
+  }
+
+  async postReply(threadId: string, text: string): Promise<void> {
+    await this.chat.initialize();
+    await this.chat.thread(threadId).post(text);
   }
 
   async receive(event: unknown): Promise<number> {

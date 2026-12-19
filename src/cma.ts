@@ -23,11 +23,10 @@ export const createCmaClient = (client: Anthropic, settings: CmaSettings) => {
   }
   const workspace = settings.workspaceId ? { workspace_id: settings.workspaceId } : {};
   return {
-    createSession: async (userId: string, text: string) => client.beta.sessions.create({
+    createSession: async () => client.beta.sessions.create({
       agent: settings.agentId,
       environment_id: settings.environmentId,
       budget: { type: "limit", max_list_cost: { amount: String(settings.maxCostCents), currency: "USD" } },
-      initial_events: [userEvent(userId, text)],
       ...workspace,
     }),
     sendMessage: async (sessionId: string, userId: string, text: string) => {

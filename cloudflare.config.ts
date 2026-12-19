@@ -13,6 +13,10 @@ export default defineConfig({
     domains: hostname && !hostname.endsWith(".workers.dev") ? [hostname] : [],
     env: {
       DISCORD_GATEWAY: bindings.durableObject({ worker: workerName, exportName: "DiscordGatewayDO" }),
+      CONVERSATIONS: bindings.durableObject({ worker: workerName, exportName: "Conversation" }),
+      ANTHROPIC_API_KEY: bindings.secret(),
+      CMA_AGENT_ID: bindings.text(process.env.CMA_AGENT_ID ?? ""),
+      CMA_ENVIRONMENT_ID: bindings.text(process.env.CMA_ENVIRONMENT_ID ?? ""),
       INGRESS: bindings.durableObject({ worker: workerName, exportName: "IngressAgent" }),
       DISCORD_BOT_TOKEN: bindings.secret(),
       GATEWAY_BRIDGE_SECRET: bindings.secret(),
@@ -23,6 +27,7 @@ export default defineConfig({
       PUBLIC_BASE_URL: bindings.text(process.env.PUBLIC_BASE_URL ?? ""),
     },
     exports: {
+      Conversation: exports.durableObject({ storage: "sqlite" }),
       IngressAgent: exports.durableObject({ storage: "sqlite" }),
       ChatSdkStateAgent: exports.durableObject({ storage: "sqlite" }),
       DiscordGatewayDO: exports.durableObject({ storage: "sqlite" }),

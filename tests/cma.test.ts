@@ -13,20 +13,19 @@ const setup = () => {
 describe("managed-agent API boundary", () => {
   it("creates a budgeted session and submits follow-ups to its server-provided ID", async () => {
     const { cma, create, send } = setup();
-    await cma.createSession("user", "synthetic input");
+    await cma.createSession();
     expect(create).toHaveBeenCalledWith(expect.objectContaining({
       agent: "agent", environment_id: "environment",
       budget: { type: "limit", max_list_cost: { amount: "25", currency: "USD" } },
-      initial_events: [{ type: "user.message", content: [{ type: "text", text: JSON.stringify({ discord_user_id: "user", message: "synthetic input" }) }] }],
     }));
     await cma.sendMessage("server-session", "user", "follow-up");
-    expect(send).toHaveBeenCalledWith("server-session", expect.objectContaining({ events: expect.any(Array) }));
+    expect(send).toHaveBeenCalledWith("server-session", { events: [{ type: "user.message", content: [{ type: "text", text: JSON.stringify({ discord_user_id: "user", message: "follow-up" }) }] }] });
   });
 
   it("rejects unbudgeted sessions and invalid input before calling the API", async () => {
     const { cma, create, send } = setup();
     expect(() => createCmaClient({} as Anthropic, { agentId: "agent", environmentId: "env", maxCostCents: 0 })).toThrow();
-    await expect(cma.createSession("", "hello")).rejects.toThrow();
+    await expect(cma.sendMessage("session", "", "hello")).rejects.toThrow();
     await expect(cma.sendMessage("", "user", "hello")).rejects.toThrow();
     expect(create).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
