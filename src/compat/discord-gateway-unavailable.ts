@@ -1,4 +1,5 @@
 /** The adapter's Node gateway listener is deliberately unavailable in Workers. */
+// oxlint-disable-next-line typescript/no-extraneous-class
 export class Client {
   constructor() {
     throw new Error(

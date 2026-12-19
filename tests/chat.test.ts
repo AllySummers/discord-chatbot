@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IngressAgent } from '../src/chat';
 import type { Env } from '../src/env';
 
 const mocks = vi.hoisted(() => ({
@@ -17,7 +18,9 @@ vi.mock(import('agents'), () => ({
   },
 }));
 vi.mock(import('agents/chat-sdk'), () => ({ createChatSdkState: () => ({}) }));
-vi.mock(import('@chat-adapter/discord'), () => ({ createDiscordAdapter: () => ({}) }));
+vi.mock(import('@chat-adapter/discord'), () => ({
+  createDiscordAdapter: () => ({}),
+}));
 vi.mock(import('chat'), () => ({
   ConsoleLogger: class {},
   Chat: class {
@@ -25,13 +28,17 @@ vi.mock(import('chat'), () => ({
       mocks.logger = config.logger;
     }
     public webhooks = { discord: mocks.webhook };
-    public onNewMessage = () => { /* empty */ };
-    public onNewMention = () => { /* empty */ };
-    public onSubscribedMessage = () => { /* empty */ };
+    public onNewMessage = () => {
+      /* empty */
+    };
+    public onNewMention = () => {
+      /* empty */
+    };
+    public onSubscribedMessage = () => {
+      /* empty */
+    };
   },
 }));
-
-import { IngressAgent } from '../src/chat';
 
 const env = {
   DISCORD_BOT_TOKEN: 'bot-token',
@@ -51,17 +58,17 @@ const event = {
   },
 };
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  mocks.webhook.mockReset();
-  mocks.webhook.mockImplementation(
-    async () => new Response(null, { status: 200 }),
-  );
-  mocks.logger = undefined;
-});
-
 describe('private ingress', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    mocks.webhook.mockReset();
+    mocks.webhook.mockImplementation(
+      async () => new Response(null, { status: 200 }),
+    );
+    mocks.logger = undefined;
+  });
+
   it('checks authoritative channel metadata before dispatching with an internal bot token', async () => {
     const fetchMock = vi.fn(async () =>
       Response.json({ id: 'channel', guild_id: 'guild', type: 0 }),
@@ -86,14 +93,18 @@ describe('private ingress', () => {
     vi.stubGlobal('fetch', fetchMock);
     const ingress = new IngressAgent({} as DurableObjectState, env);
     ingress.onStart();
-    await expect(ingress.receive({
+    await expect(
+      ingress.receive({
         ...event,
         data: { ...event.data, mentions: [{ id: 'other' }] },
-      })).resolves.toBe(204);
-    await expect(ingress.receive({
+      }),
+    ).resolves.toBe(204);
+    await expect(
+      ingress.receive({
         ...event,
         data: { ...event.data, mentions: undefined },
-      })).resolves.toBe(204);
+      }),
+    ).resolves.toBe(204);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.webhook).not.toHaveBeenCalled();
   });
@@ -105,7 +116,9 @@ describe('private ingress', () => {
         Response.json({ id: 'channel', guild_id: 'guild', type: 0 }),
       ),
     );
-    const log = vi.spyOn(console, 'error').mockImplementation(() => { /* empty */ });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {
+      /* empty */
+    });
     const ingress = new IngressAgent({} as DurableObjectState, env);
     ingress.onStart();
     mocks.webhook.mockImplementation(async () => {
@@ -125,14 +138,18 @@ describe('private ingress', () => {
     vi.stubGlobal('fetch', fetchMock);
     const ingress = new IngressAgent({} as DurableObjectState, env);
     ingress.onStart();
-    await expect(ingress.receive({
+    await expect(
+      ingress.receive({
         ...event,
         data: { ...event.data, guild_id: 'elsewhere' },
-      })).resolves.toBe(204);
-    await expect(ingress.receive({
+      }),
+    ).resolves.toBe(204);
+    await expect(
+      ingress.receive({
         ...event,
         data: { ...event.data, author: { id: 'bot', bot: true } },
-      })).resolves.toBe(204);
+      }),
+    ).resolves.toBe(204);
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(ingress.receive(event)).resolves.toBe(204);
     expect(mocks.webhook).not.toHaveBeenCalled();

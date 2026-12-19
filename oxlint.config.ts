@@ -13,6 +13,12 @@ export default defineConfig({
   },
   overrides: [
     {
+      files: ['cloudflare.config.ts'],
+      rules: {
+        'import/no-commonjs': 'off',
+      },
+    },
+    {
       files: ['oxlint.config.ts'],
       rules: {
         'eslint/sort-keys': [

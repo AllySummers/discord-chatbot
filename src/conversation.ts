@@ -47,13 +47,22 @@ export class Conversation extends DurableObject<Env> {
     userId: string,
     content: string,
   ): Promise<void> {
-    if (!id || !threadId || !userId || !content.trim() || content.length > 8000)
-      {throw new Error('Invalid message');}
-    const {sql} = this.ctx.storage;
-    const {count} = sql
+    if (
+      !id ||
+      !threadId ||
+      !userId ||
+      !content.trim() ||
+      content.length > 8000
+    ) {
+      throw new Error('Invalid message');
+    }
+    const { sql } = this.ctx.storage;
+    const { count } = sql
       .exec<{ count: number }>('SELECT count(*) AS count FROM jobs')
       .one();
-    if (count >= 10) {throw new Error('Conversation queue is full');}
+    if (count >= 10) {
+      throw new Error('Conversation queue is full');
+    }
     sql.exec(
       "INSERT OR IGNORE INTO jobs (id, thread_id, user_id, content, phase, started_at) VALUES (?, ?, ?, ?, 'queued', ?)",
       id,
@@ -62,12 +71,15 @@ export class Conversation extends DurableObject<Env> {
       content,
       Date.now(),
     );
-    if (!(await this.ctx.storage.getAlarm()))
-      {await this.ctx.storage.setAlarm(Date.now() + 1000);}
+    if (!(await this.ctx.storage.getAlarm())) {
+      await this.ctx.storage.setAlarm(Date.now() + 1000);
+    }
   }
 
   public async alarm(): Promise<void> {
-    if (this.busy) {return;}
+    if (this.busy) {
+      return;
+    }
     this.busy = true;
     try {
       await this.processNext();
@@ -84,11 +96,13 @@ export class Conversation extends DurableObject<Env> {
   }
 
   private processNext = async (): Promise<void> => {
-    const {sql} = this.ctx.storage;
-    const job = sql
+    const { sql } = this.ctx.storage;
+    const [job] = sql
       .exec<Job>('SELECT * FROM jobs ORDER BY rowid LIMIT 1')
-      .toArray()[0];
-    if (!job) {return;}
+      .toArray();
+    if (!job) {
+      return;
+    }
     const client = new Anthropic({
       apiKey: this.env.ANTHROPIC_API_KEY,
       maxRetries: 0,
@@ -154,7 +168,9 @@ export class Conversation extends DurableObject<Env> {
       const eventId = sent.data?.find(
         (event) => event.type === 'user.message',
       )?.id;
-      if (!eventId) {throw new Error('Missing input event ID');}
+      if (!eventId) {
+        throw new Error('Missing input event ID');
+      }
       sql.exec(
         "UPDATE jobs SET phase = 'waiting', event_id = ?, content = '' WHERE id = ?",
         eventId,
@@ -182,19 +198,26 @@ export class Conversation extends DurableObject<Env> {
       limit: 100,
     })) {
       events.push(event);
-      if (event.id === job.event_id || events.length >= 300) {break;}
+      if (event.id === job.event_id || events.length >= 300) {
+        break;
+      }
     }
     const marker = events.findIndex((event) => event.id === job.event_id);
-    if (marker === -1) {return;}
+    if (marker === -1) {
+      return;
+    }
     const turn = events.slice(0, marker).toReversed();
     let finish = turn.length - 1;
     while (
       finish >= 0 &&
       turn[finish].type !== 'session.status_idle' &&
       turn[finish].type !== 'session.status_terminated'
-    )
-      {finish -= 1;}
-    if (finish < 0) {return;}
+    ) {
+      finish -= 1;
+    }
+    if (finish < 0) {
+      return;
+    }
     const final = turn[finish];
     const text =
       final.type === 'session.status_idle' &&

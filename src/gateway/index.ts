@@ -1,3 +1,6 @@
+import type { DiscordGatewayDO } from './durable-object';
+import type { DiscordGatewayOptions } from './types';
+
 export { DiscordGatewayDO } from './durable-object';
 export type {
   DiscordGatewayOptions,
@@ -6,8 +9,7 @@ export type {
   GatewayState,
 } from './types';
 
-import type { DiscordGatewayDO } from './durable-object';
-import type { DiscordGatewayOptions } from './types';
+
 
 /**
  * Helper to get a DiscordGatewayDO stub for a given configuration.
