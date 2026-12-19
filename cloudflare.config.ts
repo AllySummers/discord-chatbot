@@ -1,14 +1,16 @@
 import { bindings, defineConfig, exports } from "cf/config";
 
+const workerName = process.env.POC_WORKER_NAME ?? "discord-cma-poc";
+
 export default defineConfig({
   worker: {
-    name: "discord-cma-poc",
+    name: workerName,
     entrypoint: "./src/index.ts",
     compatibilityDate: "2026-12-17",
     compatibilityFlags: ["nodejs_compat"],
     env: {
-      DISCORD_GATEWAY: bindings.durableObject({ worker: "discord-cma-poc", exportName: "DiscordGatewayDO" }),
-      INGRESS: bindings.durableObject({ worker: "discord-cma-poc", exportName: "IngressAgent" }),
+      DISCORD_GATEWAY: bindings.durableObject({ worker: workerName, exportName: "DiscordGatewayDO" }),
+      INGRESS: bindings.durableObject({ worker: workerName, exportName: "IngressAgent" }),
       DISCORD_BOT_TOKEN: bindings.secret(),
       GATEWAY_BRIDGE_SECRET: bindings.secret(),
       GATEWAY_ADMIN_SECRET: bindings.secret(),
