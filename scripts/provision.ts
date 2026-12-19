@@ -10,6 +10,18 @@ const saveId = (key: string, value: string) => {
   writeFileSync(configPath, pattern.test(current) ? current.replace(pattern, entry) : `${current.trimEnd()}\n${entry}\n`, { mode: 0o600 });
 };
 
+export const agentTools: Anthropic.Beta.Agents.AgentCreateParams["tools"] = [{
+    type: "agent_toolset_20260401",
+    default_config: { enabled: false },
+    configs: [
+      { name: "bash", enabled: true, permission_policy: { type: "always_allow" } },
+      { name: "read", enabled: true, permission_policy: { type: "always_allow" } },
+      { name: "write", enabled: true, permission_policy: { type: "always_allow" } },
+      { name: "web_search", enabled: true, permission_policy: { type: "always_allow" } },
+      { name: "web_fetch", enabled: true, permission_policy: { type: "always_allow" } },
+    ],
+  }];
+
 export const provision = async (client: Anthropic, options: {
   agentId?: string;
   environmentId?: string;
@@ -17,27 +29,20 @@ export const provision = async (client: Anthropic, options: {
   prompt: string;
   name: string;
 }, save: (key: string, value: string) => void) => {
-  const tools: Anthropic.Beta.Agents.AgentCreateParams["tools"] = [{
-    type: "agent_toolset_20260401",
-    default_config: { enabled: false },
-    configs: [
-      { name: "bash", enabled: true, permission_policy: { type: "always_allow" } },
-      { name: "read", enabled: true, permission_policy: { type: "always_allow" } },
-      { name: "write", enabled: true, permission_policy: { type: "always_allow" } },
-    ],
-  }];
+  const tools = agentTools;
   let environmentId = options.environmentId;
   if (environmentId) {
     const environment = await client.beta.environments.retrieve(environmentId);
     const config = environment.config;
-    if (config.type !== "cloud" || config.networking.type !== "limited" || config.networking.allowed_hosts.length || config.networking.allow_mcp_servers || config.networking.allow_package_managers) {
-      throw new Error("Existing environment is not a restricted cloud environment");
+    if (config.type !== "cloud") throw new Error("Existing environment is not a cloud environment");
+    if (config.networking.type !== "unrestricted") {
+      await client.beta.environments.update(environmentId, { config: { type: "cloud", networking: { type: "unrestricted" } }, metadata: { ai_assisted: "AI-assisted — Tool: Codex; model: OpenAI/GPT-6; version: unavailable." } });
     }
   } else {
     const environment = await client.beta.environments.create({
       name: `${options.name} test environment`,
       description: "AI-assisted — Tool: Codex; model: OpenAI/GPT-6; version: unavailable.",
-      config: { type: "cloud", networking: { type: "limited", allowed_hosts: [], allow_mcp_servers: false, allow_package_managers: false } },
+      config: { type: "cloud", networking: { type: "unrestricted" } },
     });
     environmentId = environment.id;
     save("CMA_ENVIRONMENT_ID", environmentId);
@@ -46,10 +51,11 @@ export const provision = async (client: Anthropic, options: {
   if (agentId) {
     const agent = await client.beta.agents.retrieve(agentId);
     const toolset = agent.tools.length === 1 ? agent.tools[0] : undefined;
-    const expectedNames = ["bash", "read", "write"];
+    const expectedNames = ["bash", "read", "write", "web_search", "web_fetch"];
     const safeTools = toolset?.type === "agent_toolset_20260401" && !toolset.default_config.enabled &&
       toolset.configs.length === expectedNames.length && toolset.configs.every((tool) =>
-        expectedNames.includes(tool.name) && tool.enabled && tool.permission_policy.type === "always_allow");
+        expectedNames.includes(tool.name) && tool.enabled && tool.permission_policy.type === "always_allow" &&
+        (!(tool.name === "web_search" || tool.name === "web_fetch") || (!tool.allowed_domains?.length && !tool.blocked_domains?.length)));
     if (agent.system !== options.prompt || agent.model.id !== options.model || !safeTools || agent.mcp_servers.length || agent.skills.length || agent.multiagent) {
       await client.beta.agents.update(agentId, { model: options.model, system: options.prompt, tools, mcp_servers: [], skills: [], multiagent: null });
     }
