@@ -31,14 +31,11 @@ run = "cf build"
 [tasks.deploy]
 description = "Deploy the disposable Worker, or validate with --dry-run"
 usage = 'flag "--dry-run" help="Validate without deploying"'
-env.POC_WORKER_NAME = { required = "Set POC_WORKER_NAME in .env.config" }
-env.DISCORD_APPLICATION_ID = { required = "Set DISCORD_APPLICATION_ID in .env.config" }
-env.DISCORD_GUILD_ID = { required = "Set DISCORD_GUILD_ID in .env.config" }
-env.DISCORD_CHANNEL_IDS = { required = "Set DISCORD_CHANNEL_IDS in .env.config" }
-env.PUBLIC_BASE_URL = { required = "Set PUBLIC_BASE_URL in .env.config" }
+env.POC_WORKER_NAME = { required = true }
+env.DISCORD_APPLICATION_ID = { required = true }
+env.DISCORD_GUILD_ID = { required = true }
+env.DISCORD_CHANNEL_IDS = { required = true }
+env.PUBLIC_BASE_URL = { required = true }
 run = '''
-{% if not env.POC_WORKER_NAME or not env.DISCORD_APPLICATION_ID or not env.DISCORD_GUILD_ID or not env.DISCORD_CHANNEL_IDS or not env.PUBLIC_BASE_URL %}
-{{ throw(message="Deployment settings in .env.config must not be empty") }}
-{% endif %}
 cf deploy {% if usage.dry_run %}--dry-run{% else %}--secrets-file .env.deploy{% endif %}
 '''
