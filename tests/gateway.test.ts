@@ -34,7 +34,7 @@ describe("gateway safeguards", () => {
   it("retries rate limits without logging response bodies and records failed delivery", async () => {
     const { gateway, data } = setup();
     data.set("credentials", { botToken: "token", webhookUrl: "https://example.com", webhookSecret: "separate" });
-    const fetchMock = vi.fn(async () => new Response("private response body", { status: 429 }));
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response("private response body", { status: 429 }));
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("scheduler", { wait: async () => {} });
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
