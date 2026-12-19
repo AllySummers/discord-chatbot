@@ -1,33 +1,44 @@
 [env]
 _.file = ".env.config"
+_.path = { path = "./node_modules/.bin", position = "append" }
 
 [tools]
 node = "26.15.1"
 pnpm = "12.30.1"
 
-[tasks.install]
-run = "pnpm install --frozen-lockfile"
+[deps.pnpm]
+auto = true
+sources = [
+  "package.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+]
+outputs = ["node_modules/"]
 
 [tasks.typecheck]
-run = "./node_modules/.bin/tsc --noEmit"
+run = "tsc --noEmit"
 
 [tasks.test]
-run = "./node_modules/.bin/vitest run"
+run = "vitest run"
 
 
 [tasks.dev]
-run = "./node_modules/.bin/cf dev"
+run = "cf dev"
 
 [tasks.build]
-run = "./node_modules/.bin/cf build"
-
-[tasks.deploy-check]
-run = "./node_modules/.bin/cf deploy --dry-run"
+run = "cf build"
 
 [tasks.deploy]
+description = "Deploy the disposable Worker, or validate with --dry-run"
+usage = 'flag "--dry-run" help="Validate without deploying"'
+env.POC_WORKER_NAME = { required = "Set POC_WORKER_NAME in .env.config" }
+env.DISCORD_APPLICATION_ID = { required = "Set DISCORD_APPLICATION_ID in .env.config" }
+env.DISCORD_GUILD_ID = { required = "Set DISCORD_GUILD_ID in .env.config" }
+env.DISCORD_CHANNEL_IDS = { required = "Set DISCORD_CHANNEL_IDS in .env.config" }
+env.PUBLIC_BASE_URL = { required = "Set PUBLIC_BASE_URL in .env.config" }
 run = '''
-test -n "${POC_WORKER_NAME:-}" || { echo "Set POC_WORKER_NAME to a new disposable Worker name" >&2; exit 1; }
-test -n "${DISCORD_APPLICATION_ID:-}" && test -n "${DISCORD_GUILD_ID:-}" && test -n "${DISCORD_CHANNEL_IDS:-}" && test -n "${PUBLIC_BASE_URL:-}" || { echo "Set the Discord IDs and PUBLIC_BASE_URL" >&2; exit 1; }
-test -f .env.deploy || { echo "Create the ignored .env.deploy secrets file" >&2; exit 1; }
-./node_modules/.bin/cf deploy --secrets-file .env.deploy
+{% if not env.POC_WORKER_NAME or not env.DISCORD_APPLICATION_ID or not env.DISCORD_GUILD_ID or not env.DISCORD_CHANNEL_IDS or not env.PUBLIC_BASE_URL %}
+{{ throw(message="Deployment settings in .env.config must not be empty") }}
+{% endif %}
+cf deploy {% if usage.dry_run %}--dry-run{% else %}--secrets-file .env.deploy{% endif %}
 '''

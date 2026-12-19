@@ -5,7 +5,7 @@ This is an early Gateway echo experiment. It does not yet call Claude Managed Ag
 Install the pinned tools with mise, then run:
 
 ```sh
-mise run install
+mise deps
 mise run typecheck
 mise run test
 mise run build
