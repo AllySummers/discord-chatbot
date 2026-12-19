@@ -1,7 +1,9 @@
 /** The adapter's Node gateway listener is deliberately unavailable in Workers. */
 export class Client {
   constructor() {
-    throw new Error("Use the Gateway Durable Object instead of the Discord adapter listener");
+    throw new Error(
+      'Use the Gateway Durable Object instead of the Discord adapter listener',
+    );
   }
 }
 export const Events = {};

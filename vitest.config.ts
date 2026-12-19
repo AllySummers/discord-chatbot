@@ -1,6 +1,12 @@
-import { defineConfig } from "vitest/config";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
-  resolve: { alias: { "cloudflare:workers": fileURLToPath(new URL("./tests/workers-mock.ts", import.meta.url)) } },
+  resolve: {
+    alias: {
+      'cloudflare:workers': fileURLToPath(
+        new URL('./tests/workers-mock.ts', import.meta.url),
+      ),
+    },
+  },
 });

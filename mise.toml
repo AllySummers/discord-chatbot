@@ -8,11 +8,7 @@ pnpm = "12.30.1"
 
 [deps.pnpm]
 auto = true
-sources = [
-  "package.json",
-  "pnpm-lock.yaml",
-  "pnpm-workspace.yaml",
-]
+sources = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]
 outputs = ["node_modules/"]
 
 [tasks.typecheck]
@@ -20,7 +16,6 @@ run = "tsc --noEmit"
 
 [tasks.test]
 run = "vitest run"
-
 
 [tasks.dev]
 run = "cf dev"
@@ -45,3 +40,20 @@ description = "Create or update the dedicated managed agent and environment"
 env.ANTHROPIC_MODEL = { required = true }
 env.POC_WORKER_NAME = { required = true }
 run = "node --env-file=.env.deploy scripts/provision.ts"
+[tasks.format]
+tags = ["checks"]
+description = "Format the entire repo"
+usage = '''
+arg "[paths]" var=#true help="The paths to lint" default="."
+
+flag "-c --check" help="Check if the files are formatted"
+flag "-l --list-different" help="List files that are different from the expected format"
+example "mise run format --check" help="Check formatting without rewriting files"
+'''
+alias = ["fmt"]
+run = '''
+oxfmt \
+  {% if usage.check %}--check {% endif %} \
+  {% if usage.list_different %}--list-different {% endif %} \
+  {% for path in usage.paths %}{{path}} {% endfor %}
+'''

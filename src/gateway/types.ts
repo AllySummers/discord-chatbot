@@ -1,55 +1,52 @@
-import type { DiscordGatewayDO } from "./durable-object";
+import type { DiscordGatewayDO } from './durable-object';
 
-/**
- * Configuration for creating a Discord Gateway DO instance.
- */
+/** Configuration for creating a Discord Gateway DO instance. */
 export interface DiscordGatewayOptions {
   /**
-   * DurableObjectNamespace binding for the DiscordGatewayDO class.
-   * Must be bound in your wrangler config.
+   * DurableObjectNamespace binding for the DiscordGatewayDO class. Must be
+   * bound in your wrangler config.
    *
    * @example
-   * ```jsonc
-   * // wrangler.jsonc
-   * {
+   *   ```jsonc
+   *   // wrangler.jsonc
+   *   {
    *   "durable_objects": {
-   *     "bindings": [
-   *       { "name": "DISCORD_GATEWAY", "class_name": "DiscordGatewayDO" }
-   *     ]
+   *   "bindings": [
+   *   { "name": "DISCORD_GATEWAY", "class_name": "DiscordGatewayDO" }
+   *   ]
    *   },
    *   "migrations": [
-   *     { "tag": "v1", "new_sqlite_classes": ["DiscordGatewayDO"] }
+   *   { "tag": "v1", "new_sqlite_classes": ["DiscordGatewayDO"] }
    *   ]
-   * }
-   * ```
+   *   }
+   *   ```
    */
   namespace: DurableObjectNamespace<DiscordGatewayDO>;
 
   /**
-   * Name for the DO instance. Defaults to `"default"`.
-   * Use different names to run multiple bots (one DO per bot identity).
+   * Name for the DO instance. Defaults to `"default"`. Use different names to
+   * run multiple bots (one DO per bot identity).
    *
    * @example
-   * ```typescript
-   * // Multi-agent: one gateway per agent
-   * const gateway = createDiscordGateway({
-   *   namespace: env.DISCORD_GATEWAY,
-   *   name: agentId,
-   * });
-   * ```
+   *   ```typescript
+   *   // Multi-agent: one gateway per agent
+   *   const gateway = createDiscordGateway({
+   *     namespace: env.DISCORD_GATEWAY,
+   *     name: agentId,
+   *   });
+   *   ```
    */
   name?: string;
 
   /**
    * Location hint for DO placement.
+   *
    * @see https://developers.cloudflare.com/durable-objects/reference/data-location/
    */
   locationHint?: DurableObjectLocationHint;
 }
 
-/**
- * Credentials required to connect to the Discord Gateway.
- */
+/** Credentials required to connect to the Discord Gateway. */
 export interface GatewayCredentials {
   /** Discord bot token */
   botToken: string;
@@ -61,14 +58,10 @@ export interface GatewayCredentials {
   webhookSecret: string;
 }
 
-/**
- * Strategy used for the next reconnect attempt.
- */
-export type ReconnectStrategy = "resume-or-identify" | "identify-only";
+/** Strategy used for the next reconnect attempt. */
+export type ReconnectStrategy = 'resume-or-identify' | 'identify-only';
 
-/**
- * Persistent state stored in DO storage across reconnects.
- */
+/** Persistent state stored in DO storage across reconnects. */
 export interface GatewayState {
   /** WebSocket URL (updated with resume_gateway_url from READY) */
   wsUrl: string | null;
@@ -110,20 +103,16 @@ export interface GatewayState {
   reconnectDisabled: boolean;
 }
 
-/**
- * Stored credentials in DO storage.
- */
+/** Stored credentials in DO storage. */
 export interface StoredCredentials {
   botToken: string;
   webhookUrl: string;
   webhookSecret?: string;
 }
 
-/**
- * Status response from the Gateway DO.
- */
+/** Status response from the Gateway DO. */
 export interface GatewayStatus {
-  status: "connected" | "disconnected" | "connecting";
+  status: 'connected' | 'disconnected' | 'connecting';
   connectedAt: string | null;
   sequence: number | null;
   reconnectAttempts: number;
@@ -187,7 +176,7 @@ export interface GatewayDispatch {
 /** Gateway READY event data (dispatch t=READY) */
 export interface GatewayReady {
   op: typeof GatewayOpcode.Dispatch;
-  t: "READY";
+  t: 'READY';
   s: number;
   d: {
     session_id: string;
@@ -217,13 +206,13 @@ export interface ForwardedGatewayEvent {
 }
 
 /**
- * Discord Gateway dispatch event types that the Chat SDK handles.
- * Only these events are forwarded to the webhook endpoint.
+ * Discord Gateway dispatch event types that the Chat SDK handles. Only these
+ * events are forwarded to the webhook endpoint.
  */
 export const FORWARDED_EVENT_TYPES = [
-  "MESSAGE_CREATE",
-  "MESSAGE_REACTION_ADD",
-  "MESSAGE_REACTION_REMOVE",
+  'MESSAGE_CREATE',
+  'MESSAGE_REACTION_ADD',
+  'MESSAGE_REACTION_REMOVE',
 ] as const;
 
 export type ForwardedEventType = (typeof FORWARDED_EVENT_TYPES)[number];

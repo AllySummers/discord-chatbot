@@ -1,6 +1,6 @@
-import type { DiscordGatewayDO } from "./gateway/durable-object";
-import type { Conversation } from "./conversation";
-import type { IngressAgent } from "./chat";
+import type { IngressAgent } from './chat';
+import type { Conversation } from './conversation';
+import type { DiscordGatewayDO } from './gateway/durable-object';
 
 export interface Env {
   DISCORD_GATEWAY: DurableObjectNamespace<DiscordGatewayDO>;
