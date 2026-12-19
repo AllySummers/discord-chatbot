@@ -11,3 +11,9 @@ run = "./node_modules/.bin/tsc --noEmit"
 [tasks.test]
 run = "./node_modules/.bin/vitest run"
 
+
+[tasks.dev]
+run = "./node_modules/.bin/cf dev"
+
+[tasks.build]
+run = "./node_modules/.bin/cf build"
