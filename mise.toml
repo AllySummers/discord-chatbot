@@ -17,3 +17,6 @@ run = "./node_modules/.bin/cf dev"
 
 [tasks.build]
 run = "./node_modules/.bin/cf build"
+
+[tasks.deploy-check]
+run = "./node_modules/.bin/cf deploy --dry-run"
