@@ -1,14 +1,18 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createDiscordAdapter } from '@chat-adapter/discord';
+import { createDiscordAdapter, type DiscordAdapter } from '@chat-adapter/discord';
 import { Agent } from 'agents';
 import { createChatSdkState } from 'agents/chat-sdk';
 import { Chat, type Logger, type Message, type Thread } from 'chat';
 import type { Env } from './env';
 import { isAllowedMessage } from './policy';
 
+const discordChannelUrl = (channelId: string) =>
+  `https://discord.com/api/v10/channels/${encodeURIComponent(channelId)}`;
+
 /** Private RPC target: the Worker authenticates before calling this method. */
 export class IngressAgent extends Agent<Env> {
   private chat!: Chat;
+  private discord!: DiscordAdapter;
   private errors = new AsyncLocalStorage<{ failed: boolean }>();
 
   public onStart() {
@@ -23,7 +27,7 @@ export class IngressAgent extends Agent<Env> {
         console.error('discord-ingress: SDK processing error');
       },
     };
-    const discord = createDiscordAdapter({
+    this.discord = createDiscordAdapter({
       botToken: this.env.DISCORD_BOT_TOKEN,
       applicationId: this.env.DISCORD_APPLICATION_ID,
       // Interactions are outside this PoC. Gateway requests are authenticated internally.
@@ -35,7 +39,7 @@ export class IngressAgent extends Agent<Env> {
     this.chat = new Chat({
       userName: 'discord-poc',
       logger,
-      adapters: { discord },
+      adapters: { discord: this.discord },
       state: createChatSdkState({ parent: this }),
     });
     const mention = new RegExp(`<@!?${this.env.DISCORD_APPLICATION_ID}>`, 'g');
@@ -58,9 +62,52 @@ export class IngressAgent extends Agent<Env> {
     this.chat.onSubscribedMessage(reply);
   }
 
-  public async postReply(threadId: string, text: string): Promise<void> {
-    await this.chat.initialize();
-    await this.chat.thread(threadId).post(text);
+  public async startTyping(threadId: string): Promise<void> {
+    await this.postToChannel(threadId, 'typing');
+  }
+
+  public async postReply(
+    threadId: string,
+    messageId: string,
+    text: string,
+  ): Promise<void> {
+    // The pinned Discord adapter does not implement Chat's native reply hook.
+    await this.postToChannel(
+      threadId,
+      'messages',
+      JSON.stringify({
+        content: text,
+        message_reference: {
+          type: 0,
+          message_id: messageId,
+          fail_if_not_exists: false,
+        },
+        allowed_mentions: { parse: [], replied_user: false },
+      }),
+    );
+  }
+
+  private async postToChannel(
+    threadId: string,
+    endpoint: 'typing' | 'messages',
+    body?: string,
+  ): Promise<void> {
+    const { channelId } = this.discord.decodeThreadId(threadId);
+    const headers = new Headers({
+      Authorization: `Bot ${this.env.DISCORD_BOT_TOKEN}`,
+    });
+    if (body !== undefined) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const response = await fetch(`${discordChannelUrl(channelId)}/${endpoint}`, {
+      method: 'POST',
+      headers,
+      body,
+      signal: endpoint === 'typing' ? AbortSignal.timeout(2000) : undefined,
+    });
+    if (!response.ok) {
+      throw new Error(`Discord ${endpoint} request failed (${response.status})`);
+    }
   }
 
   public async receive(event: unknown): Promise<number> {
@@ -88,7 +135,7 @@ export class IngressAgent extends Agent<Env> {
       {return 204;}
     // Check Discord's authoritative metadata: a thread ID must not be accepted as a text channel.
     const channelResponse = await fetch(
-      `https://discord.com/api/v10/channels/${encodeURIComponent(message.channel_id)}`,
+      discordChannelUrl(message.channel_id),
       {
         headers: { Authorization: `Bot ${this.env.DISCORD_BOT_TOKEN}` },
       },

@@ -9,7 +9,9 @@ const mocks = vi.hoisted(() => ({
   logger: undefined as undefined | { error: (...args: unknown[]) => void },
 }));
 
-vi.mock(import('agents'), () => ({
+// These runtime doubles deliberately do not implement the full SDK types.
+/* oxlint-disable vitest/prefer-import-in-mock */
+vi.mock('agents', () => ({
   Agent: class {
     public env: unknown;
     constructor(_ctx: unknown, env: unknown) {
@@ -17,12 +19,8 @@ vi.mock(import('agents'), () => ({
     }
   },
 }));
-vi.mock(import('agents/chat-sdk'), () => ({ createChatSdkState: () => ({}) }));
-vi.mock(import('@chat-adapter/discord'), () => ({
-  createDiscordAdapter: () => ({}),
-}));
-vi.mock(import('chat'), () => ({
-  ConsoleLogger: class {},
+vi.mock('agents/chat-sdk', () => ({ createChatSdkState: () => ({}) }));
+vi.mock('chat', () => ({
   Chat: class {
     constructor(config: { logger: { error: (...args: unknown[]) => void } }) {
       mocks.logger = config.logger;
@@ -39,6 +37,7 @@ vi.mock(import('chat'), () => ({
     };
   },
 }));
+/* oxlint-enable vitest/prefer-import-in-mock */
 
 const env = {
   DISCORD_BOT_TOKEN: 'bot-token',
@@ -67,6 +66,37 @@ describe('private ingress', () => {
       async () => new Response(null, { status: 200 }),
     );
     mocks.logger = undefined;
+  });
+
+  it('sends a channel typing event and an inline reply without pinging the author', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ id: 'reply' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const ingress = new IngressAgent({} as DurableObjectState, env);
+    ingress.onStart();
+    await ingress.startTyping('discord:guild:channel');
+    await ingress.postReply('discord:guild:channel', 'message', 'Answer');
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [[typingUrl, typingInit], [replyUrl, replyInit]] = fetchMock.mock.calls;
+    expect(typingUrl).toBe('https://discord.com/api/v10/channels/channel/typing');
+    expect(typingInit?.method).toBe('POST');
+    expect(replyUrl).toBe('https://discord.com/api/v10/channels/channel/messages');
+    expect(replyInit?.method).toBe('POST');
+    expect(new Headers(replyInit?.headers).get('Authorization')).toBe(
+      'Bot bot-token',
+    );
+    expect(JSON.parse(String(replyInit?.body))).toEqual({
+      content: 'Answer',
+      message_reference: {
+        type: 0,
+        message_id: 'message',
+        fail_if_not_exists: false,
+      },
+      allowed_mentions: { parse: [], replied_user: false },
+    });
   });
 
   it('checks authoritative channel metadata before dispatching with an internal bot token', async () => {

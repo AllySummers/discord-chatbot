@@ -7,7 +7,8 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn(async () => ({ data: [{ type: 'user.message', id: 'input' }] })),
   list: vi.fn(),
 }));
-vi.mock(import('@anthropic-ai/sdk'), () => ({
+// oxlint-disable-next-line vitest/prefer-import-in-mock -- The double only implements session events.
+vi.mock('@anthropic-ai/sdk', () => ({
   default: class {
     public beta = {
       sessions: {
@@ -37,12 +38,15 @@ const setup = (legacySession = false) => {
     },
   };
   const postReply = vi.fn(async () => { /* empty */ });
+  const startTyping = vi
+    .fn<(threadId: string) => Promise<void>>()
+    .mockResolvedValue(undefined);
   const env = {
     ANTHROPIC_API_KEY: 'key',
     CMA_AGENT_ID: 'agent',
     CMA_ENVIRONMENT_ID: 'env',
     CMA_MEMORY_STORE_ID: 'shared-store',
-    INGRESS: { getByName: () => ({ postReply }) },
+    INGRESS: { getByName: () => ({ postReply, startTyping }) },
   } as unknown as Env;
   let alarm: number | null = null;
   const ctx = {
@@ -55,7 +59,7 @@ const setup = (legacySession = false) => {
       },
     },
   } as unknown as DurableObjectState;
-  return { conversation: new Conversation(ctx, env), db, postReply };
+  return { conversation: new Conversation(ctx, env), db, postReply, startTyping };
 };
 
 afterEach(() => {
@@ -88,22 +92,57 @@ describe('durable CMA conversation', () => {
         }),
       };
     });
-    const { conversation, db, postReply } = setup();
+    const { conversation, db, postReply, startTyping } = setup();
     await conversation.enqueue('one', 'thread', 'user', 'first');
-    await conversation.enqueue('two', 'thread', 'user', 'second');
+    await conversation.enqueue('two', 'thread', 'another-user', 'second');
+    expect(startTyping).not.toHaveBeenCalled();
     await conversation.alarm();
     expect(mocks.create).toHaveBeenCalledOnce();
     expect(mocks.send).toHaveBeenCalledOnce();
+    expect(startTyping).toHaveBeenCalledExactlyOnceWith('thread');
     await conversation.alarm();
     expect(postReply).not.toHaveBeenCalled();
     await conversation.alarm();
-    expect(postReply).toHaveBeenCalledWith('thread', 'Hello @\u200Beveryone');
+    expect(postReply).toHaveBeenNthCalledWith(
+      1,
+      'thread',
+      'one',
+      'Hello @\u200Beveryone',
+    );
+    expect(startTyping).toHaveBeenCalledOnce();
     await conversation.alarm();
     expect(mocks.create).toHaveBeenCalledOnce();
     expect(mocks.send).toHaveBeenCalledTimes(2);
     expect(db.prepare('SELECT count(*) AS count FROM jobs').get()?.count).toBe(
       1,
     );
+    await conversation.alarm();
+    await conversation.alarm();
+    expect(postReply).toHaveBeenNthCalledWith(
+      2,
+      'thread',
+      'two',
+      'Hello @\u200Beveryone',
+    );
+    db.close();
+  });
+
+  it('refreshes typing while waiting even if Discord rejects an indicator', async () => {
+    mocks.list.mockImplementation(async function* pendingEvents() {
+      yield { id: 'input', type: 'user.message' };
+    });
+    const { conversation, db, postReply, startTyping } = setup();
+    startTyping.mockRejectedValueOnce(new Error('Discord unavailable'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {
+      /* empty */
+    });
+    await conversation.enqueue('one', 'thread', 'user', 'first');
+    await conversation.alarm();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(mocks.send).toHaveBeenCalledOnce();
+    await conversation.alarm();
+    expect(startTyping.mock.calls).toEqual([['thread'], ['thread']]);
+    expect(postReply).not.toHaveBeenCalled();
     db.close();
   });
 
@@ -144,6 +183,7 @@ describe('durable CMA conversation', () => {
     expect(mocks.send).toHaveBeenCalledOnce();
     expect(postReply).toHaveBeenCalledWith(
       'thread',
+      'one',
       expect.stringContaining("couldn't complete"),
     );
     db.close();

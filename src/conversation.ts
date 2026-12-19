@@ -104,6 +104,14 @@ export class Conversation extends DurableObject<Env> {
     }
   }
 
+  private async showTyping(threadId: string): Promise<void> {
+    try {
+      await this.env.INGRESS.getByName('default').startTyping(threadId);
+    } catch {
+      console.warn('discord: failed to show typing indicator');
+    }
+  }
+
   private processNext = async (): Promise<void> => {
     const { sql } = this.ctx.storage;
     const [job] = sql
@@ -127,6 +135,7 @@ export class Conversation extends DurableObject<Env> {
       try {
         await this.env.INGRESS.getByName('default').postReply(
           job.thread_id,
+          job.id,
           job.reply ?? ERROR_REPLY,
         );
         sql.exec('DELETE FROM jobs WHERE id = ?', job.id);
@@ -154,13 +163,14 @@ export class Conversation extends DurableObject<Env> {
       return;
     }
 
-    const currentSession = sql
+    const [currentSession] = sql
       .exec<{ session_id: string; memory_store_id: string | null }>(
         'SELECT session_id, memory_store_id FROM conversation WHERE id = 1',
       )
-      .toArray()[0];
+      .toArray();
     let sessionId: string | undefined = currentSession?.session_id;
     if (job.phase === 'queued') {
+      await this.showTyping(job.thread_id);
       if (
         sessionId &&
         currentSession?.memory_store_id !== this.env.CMA_MEMORY_STORE_ID
@@ -223,6 +233,7 @@ export class Conversation extends DurableObject<Env> {
     }
     const marker = events.findIndex((event) => event.id === job.event_id);
     if (marker === -1) {
+      await this.showTyping(job.thread_id);
       return;
     }
     const turn = events.slice(0, marker).reverse();
@@ -235,6 +246,7 @@ export class Conversation extends DurableObject<Env> {
       finish -= 1;
     }
     if (finish < 0) {
+      await this.showTyping(job.thread_id);
       return;
     }
     const final = turn[finish];
