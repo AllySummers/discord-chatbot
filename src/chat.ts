@@ -1,15 +1,26 @@
 import { Agent } from "agents";
 import { createChatSdkState } from "agents/chat-sdk";
 import { createDiscordAdapter } from "@chat-adapter/discord";
-import { Chat, ConsoleLogger } from "chat";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Chat, type Logger } from "chat";
 import type { Env } from "./env";
 import { isAllowedMessage } from "./policy";
 
 /** Private RPC target: the Worker authenticates before calling this method. */
 export class IngressAgent extends Agent<Env> {
   private chat!: Chat;
+  private errors = new AsyncLocalStorage<{ failed: boolean }>();
 
   onStart() {
+    const logger: Logger = {
+      child: () => logger,
+      debug: () => {}, info: () => {}, warn: () => {},
+      error: () => {
+        const context = this.errors.getStore();
+        if (context) context.failed = true;
+        console.error("discord-ingress: SDK processing error");
+      },
+    };
     const discord = createDiscordAdapter({
       botToken: this.env.DISCORD_BOT_TOKEN,
       applicationId: this.env.DISCORD_APPLICATION_ID,
@@ -17,11 +28,11 @@ export class IngressAgent extends Agent<Env> {
       webhookVerifier: () => false,
       respondToChannelIds: [],
       respondToGlobalMentions: false,
-      logger: new ConsoleLogger("silent"),
+      logger,
     });
     this.chat = new Chat({
       userName: "discord-poc",
-      logger: "silent",
+      logger,
       adapters: { discord },
       state: createChatSdkState({ parent: this }),
     });
@@ -53,6 +64,10 @@ export class IngressAgent extends Agent<Env> {
       headers: { "content-type": "application/json", "x-discord-gateway-token": this.env.DISCORD_BOT_TOKEN },
       body: JSON.stringify(envelope),
     });
-    return (await this.chat.webhooks.discord(request)).status;
+    const state = { failed: false };
+    return this.errors.run(state, async () => {
+      const response = await this.chat.webhooks.discord(request);
+      return state.failed ? 503 : response.status;
+    });
   }
 }

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 
-const mocks = vi.hoisted(() => ({ webhook: vi.fn(async () => new Response(null, { status: 200 })) }));
+const mocks = vi.hoisted(() => ({ webhook: vi.fn(async (_request: Request) => new Response(null, { status: 200 })), logger: undefined as undefined | { error: (...args: unknown[]) => void } }));
 
 vi.mock("agents", () => ({
   Agent: class {
@@ -14,6 +14,7 @@ vi.mock("@chat-adapter/discord", () => ({ createDiscordAdapter: () => ({}) }));
 vi.mock("chat", () => ({
   ConsoleLogger: class {},
   Chat: class {
+    constructor(config: { logger: { error: (...args: unknown[]) => void } }) { mocks.logger = config.logger; }
     webhooks = { discord: mocks.webhook };
     onNewMessage = () => {};
     onNewMention = () => {};
@@ -29,7 +30,7 @@ const env = {
 } as Env;
 const event = { type: "GATEWAY_MESSAGE_CREATE", timestamp: 1, data: { id: "message", guild_id: "guild", channel_id: "channel", author: { id: "user" } } };
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); mocks.webhook.mockClear(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); mocks.webhook.mockReset(); mocks.webhook.mockImplementation(async () => new Response(null, { status: 200 })); mocks.logger = undefined; });
 
 describe("private ingress", () => {
   it("checks authoritative channel metadata before dispatching with an internal bot token", async () => {
@@ -42,6 +43,19 @@ describe("private ingress", () => {
     const request = mocks.webhook.mock.calls[0]?.[0] as Request;
     expect(request.headers.get("x-discord-gateway-token")).toBe("bot-token");
     expect(await request.json()).toEqual(event);
+  });
+
+  it("surfaces SDK errors even if the adapter returns success", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ id: "channel", guild_id: "guild", type: 0 })));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const ingress = new IngressAgent({} as DurableObjectState, env);
+    ingress.onStart();
+    mocks.webhook.mockImplementation(async () => {
+      mocks.logger?.error("sensitive message content");
+      return new Response(null, { status: 200 });
+    });
+    expect(await ingress.receive(event)).toBe(503);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("sensitive message content");
   });
 
   it("ignores other guilds, bots and threads before handing anything to the SDK", async () => {
