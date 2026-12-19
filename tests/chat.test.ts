@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   logger: undefined as undefined | { error: (...args: unknown[]) => void },
 }));
 
-vi.mock('agents', () => ({
+vi.mock(import('agents'), () => ({
   Agent: class {
     env: unknown;
     constructor(_ctx: unknown, env: unknown) {
@@ -16,9 +16,9 @@ vi.mock('agents', () => ({
     }
   },
 }));
-vi.mock('agents/chat-sdk', () => ({ createChatSdkState: () => ({}) }));
-vi.mock('@chat-adapter/discord', () => ({ createDiscordAdapter: () => ({}) }));
-vi.mock('chat', () => ({
+vi.mock(import('agents/chat-sdk'), () => ({ createChatSdkState: () => ({}) }));
+vi.mock(import('@chat-adapter/discord'), () => ({ createDiscordAdapter: () => ({}) }));
+vi.mock(import('chat'), () => ({
   ConsoleLogger: class {},
   Chat: class {
     constructor(config: { logger: { error: (...args: unknown[]) => void } }) {
@@ -69,11 +69,11 @@ describe('private ingress', () => {
     vi.stubGlobal('fetch', fetchMock);
     const ingress = new IngressAgent({} as DurableObjectState, env);
     ingress.onStart();
-    expect(await ingress.receive(event)).toBe(200);
+    await expect(ingress.receive(event)).resolves.toBe(200);
     expect(fetchMock).toHaveBeenCalledOnce();
     const request = mocks.webhook.mock.calls[0]?.[0] as Request;
     expect(request.headers.get('x-discord-gateway-token')).toBe('bot-token');
-    expect(await request.json()).toEqual({
+    await expect(request.json()).resolves.toEqual({
       ...event,
       data: { ...event.data, mentions: [{ id: 'other' }] },
     });
@@ -86,18 +86,14 @@ describe('private ingress', () => {
     vi.stubGlobal('fetch', fetchMock);
     const ingress = new IngressAgent({} as DurableObjectState, env);
     ingress.onStart();
-    expect(
-      await ingress.receive({
+    await expect(ingress.receive({
         ...event,
         data: { ...event.data, mentions: [{ id: 'other' }] },
-      }),
-    ).toBe(204);
-    expect(
-      await ingress.receive({
+      })).resolves.toBe(204);
+    await expect(ingress.receive({
         ...event,
         data: { ...event.data, mentions: undefined },
-      }),
-    ).toBe(204);
+      })).resolves.toBe(204);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.webhook).not.toHaveBeenCalled();
   });
@@ -116,7 +112,7 @@ describe('private ingress', () => {
       mocks.logger?.error('sensitive message content');
       return new Response(null, { status: 200 });
     });
-    expect(await ingress.receive(event)).toBe(503);
+    await expect(ingress.receive(event)).resolves.toBe(503);
     expect(JSON.stringify(log.mock.calls)).not.toContain(
       'sensitive message content',
     );
@@ -129,20 +125,16 @@ describe('private ingress', () => {
     vi.stubGlobal('fetch', fetchMock);
     const ingress = new IngressAgent({} as DurableObjectState, env);
     ingress.onStart();
-    expect(
-      await ingress.receive({
+    await expect(ingress.receive({
         ...event,
         data: { ...event.data, guild_id: 'elsewhere' },
-      }),
-    ).toBe(204);
-    expect(
-      await ingress.receive({
+      })).resolves.toBe(204);
+    await expect(ingress.receive({
         ...event,
         data: { ...event.data, author: { id: 'bot', bot: true } },
-      }),
-    ).toBe(204);
+      })).resolves.toBe(204);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(await ingress.receive(event)).toBe(204);
+    await expect(ingress.receive(event)).resolves.toBe(204);
     expect(mocks.webhook).not.toHaveBeenCalled();
   });
 });

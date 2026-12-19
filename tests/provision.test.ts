@@ -50,7 +50,7 @@ describe('managed agent provisioning', () => {
   it('creates internet-enabled resources once and reuses their saved IDs', async () => {
     const { client, environments, agents } = setup();
     const save = vi.fn();
-    expect(await provision(client, options, save)).toEqual({
+    await expect(provision(client, options, save)).resolves.toEqual({
       agentId: 'agent',
       environmentId: 'env',
     });

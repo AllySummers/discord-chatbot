@@ -37,7 +37,7 @@ describe('worker routes', () => {
   it('exposes health and no generic gateway controls', async () => {
     const health = await app.request('/health');
     expect(health.status).toBe(200);
-    expect(await health.json()).toEqual({ status: 'ok' });
+    await expect(health.json()).resolves.toEqual({ status: 'ok' });
     expect(
       (await app.request('/gateway/start', { method: 'POST' })).status,
     ).toBe(404);
@@ -60,7 +60,7 @@ describe('worker routes', () => {
     expect(
       (await app.request('/internal/gateway', request(bridge), env)).status,
     ).toBe(204);
-    expect(receive).toHaveBeenCalledTimes(1);
+    expect(receive).toHaveBeenCalledOnce();
     expect(
       (
         await app.request(

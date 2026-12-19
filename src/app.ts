@@ -5,37 +5,37 @@ const app = new Hono<{ Bindings: Env }>();
 
 app.get('/health', (c) => c.json({ status: 'ok' }));
 
-const configuredSecret = (value: string | undefined): value is string => {
-  return typeof value === 'string' && value.length >= 32;
-};
+const configuredSecret = (value: string | undefined): value is string => 
+  typeof value === 'string' && value.length >= 32
+;
 
-const validSecrets = (env: Env): boolean => {
-  return (
+const validSecrets = (env: Env): boolean => 
+  (
     configuredSecret(env.GATEWAY_ADMIN_SECRET) &&
     configuredSecret(env.GATEWAY_BRIDGE_SECRET) &&
     !!env.DISCORD_BOT_TOKEN &&
     env.GATEWAY_ADMIN_SECRET !== env.GATEWAY_BRIDGE_SECRET &&
     env.GATEWAY_ADMIN_SECRET !== env.DISCORD_BOT_TOKEN &&
     env.GATEWAY_BRIDGE_SECRET !== env.DISCORD_BOT_TOKEN
-  );
-};
+  )
+;
 
 app.post('/internal/gateway', async (c) => {
-  if (!validSecrets(c.env)) return c.text('Not configured', 503);
+  if (!validSecrets(c.env)) {return c.text('Not configured', 503);}
   if (c.req.header('x-discord-gateway-token') !== c.env.GATEWAY_BRIDGE_SECRET)
-    return c.text('Unauthorized', 401);
+    {return c.text('Unauthorized', 401);}
   const length = Number(c.req.header('content-length'));
-  if (!Number.isFinite(length) || length <= 0 || length > 131072)
-    return c.text('Invalid size', 413);
+  if (!Number.isFinite(length) || length <= 0 || length > 131_072)
+    {return c.text('Invalid size', 413);}
   const reader = c.req.raw.body?.getReader();
-  if (!reader) return c.text('Invalid request', 400);
+  if (!reader) {return c.text('Invalid request', 400);}
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
     const { value, done } = await reader.read();
-    if (done) break;
+    if (done) {break;}
     size += value.byteLength;
-    if (size > 131072) {
+    if (size > 131_072) {
       await reader.cancel();
       return c.text('Invalid size', 413);
     }
@@ -65,9 +65,9 @@ app.post('/internal/gateway', async (c) => {
 });
 
 app.post('/admin/gateway/:action', async (c) => {
-  if (!validSecrets(c.env)) return c.text('Not configured', 503);
+  if (!validSecrets(c.env)) {return c.text('Not configured', 503);}
   if (c.req.header('authorization') !== `Bearer ${c.env.GATEWAY_ADMIN_SECRET}`)
-    return c.text('Unauthorized', 401);
+    {return c.text('Unauthorized', 401);}
   const gateway = c.env.DISCORD_GATEWAY.get(
     c.env.DISCORD_GATEWAY.idFromName('default'),
   );
@@ -82,7 +82,7 @@ app.post('/admin/gateway/:action', async (c) => {
         !c.env.DISCORD_GUILD_ID ||
         !c.env.DISCORD_CHANNEL_IDS
       )
-        return c.text('Not configured', 503);
+        {return c.text('Not configured', 503);}
       let url: URL;
       try {
         url = new URL(c.env.PUBLIC_BASE_URL);
@@ -97,7 +97,7 @@ app.post('/admin/gateway/:action', async (c) => {
         url.search ||
         url.hash
       )
-        return c.text('Not configured', 503);
+        {return c.text('Not configured', 503);}
       const result = await gateway.start({
         botToken: c.env.DISCORD_BOT_TOKEN,
         webhookSecret: c.env.GATEWAY_BRIDGE_SECRET,

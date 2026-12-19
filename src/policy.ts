@@ -2,13 +2,13 @@
 export const isAllowedMessage = (
   data: unknown,
   guildId: string,
-  channelIds: readonly string[],
+  channelIds: ReadonlyArray<string>,
 ): boolean => {
   if (!data || typeof data !== 'object' || !guildId || channelIds.length === 0)
-    return false;
+    {return false;}
   const message = data as Record<string, unknown>;
-  const author = message.author;
-  if (!author || typeof author !== 'object') return false;
+  const {author} = message;
+  if (!author || typeof author !== 'object') {return false;}
   const user = author as Record<string, unknown>;
   return (
     message.guild_id === guildId &&

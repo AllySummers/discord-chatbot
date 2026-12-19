@@ -16,7 +16,7 @@ const memoryState = (): StateAdapter => {
       cache.set(key, value);
     },
     setIfNotExists: async (key, value) => {
-      if (cache.has(key)) return false;
+      if (cache.has(key)) {return false;}
       cache.set(key, value);
       return true;
     },
@@ -31,7 +31,7 @@ const memoryState = (): StateAdapter => {
     },
     isSubscribed: async (id) => subscriptions.has(id),
     acquireLock: async (id, ttl) => {
-      if (locks.has(id)) return null;
+      if (locks.has(id)) {return null;}
       locks.add(id);
       return { threadId: id, token: id, expiresAt: Date.now() + ttl };
     },

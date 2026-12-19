@@ -3,7 +3,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { createCmaClient } from './cma';
 import type { Env } from './env';
 
-type Job = {
+interface Job {
   id: string;
   thread_id: string;
   user_id: string;
@@ -13,7 +13,7 @@ type Job = {
   started_at: number;
   reply: string | null;
   attempts: number;
-};
+}
 
 const POLL_MS = 5000;
 const MAX_RUN_MS = 15 * 60 * 1000;
@@ -48,12 +48,12 @@ export class Conversation extends DurableObject<Env> {
     content: string,
   ): Promise<void> {
     if (!id || !threadId || !userId || !content.trim() || content.length > 8000)
-      throw new Error('Invalid message');
-    const sql = this.ctx.storage.sql;
-    const count = sql
+      {throw new Error('Invalid message');}
+    const {sql} = this.ctx.storage;
+    const {count} = sql
       .exec<{ count: number }>('SELECT count(*) AS count FROM jobs')
-      .one().count;
-    if (count >= 10) throw new Error('Conversation queue is full');
+      .one();
+    if (count >= 10) {throw new Error('Conversation queue is full');}
     sql.exec(
       "INSERT OR IGNORE INTO jobs (id, thread_id, user_id, content, phase, started_at) VALUES (?, ?, ?, ?, 'queued', ?)",
       id,
@@ -63,11 +63,11 @@ export class Conversation extends DurableObject<Env> {
       Date.now(),
     );
     if (!(await this.ctx.storage.getAlarm()))
-      await this.ctx.storage.setAlarm(Date.now() + 1000);
+      {await this.ctx.storage.setAlarm(Date.now() + 1000);}
   }
 
   async alarm(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy) {return;}
     this.busy = true;
     try {
       await this.processNext();
@@ -84,11 +84,11 @@ export class Conversation extends DurableObject<Env> {
   }
 
   private processNext = async (): Promise<void> => {
-    const sql = this.ctx.storage.sql;
+    const {sql} = this.ctx.storage;
     const job = sql
       .exec<Job>('SELECT * FROM jobs ORDER BY rowid LIMIT 1')
       .toArray()[0];
-    if (!job) return;
+    if (!job) {return;}
     const client = new Anthropic({
       apiKey: this.env.ANTHROPIC_API_KEY,
       maxRetries: 0,
@@ -154,7 +154,7 @@ export class Conversation extends DurableObject<Env> {
       const eventId = sent.data?.find(
         (event) => event.type === 'user.message',
       )?.id;
-      if (!eventId) throw new Error('Missing input event ID');
+      if (!eventId) {throw new Error('Missing input event ID');}
       sql.exec(
         "UPDATE jobs SET phase = 'waiting', event_id = ?, content = '' WHERE id = ?",
         eventId,
@@ -182,10 +182,10 @@ export class Conversation extends DurableObject<Env> {
       limit: 100,
     })) {
       events.push(event);
-      if (event.id === job.event_id || events.length >= 300) break;
+      if (event.id === job.event_id || events.length >= 300) {break;}
     }
     const marker = events.findIndex((event) => event.id === job.event_id);
-    if (marker < 0) return;
+    if (marker === -1) {return;}
     const turn = events.slice(0, marker).reverse();
     let finish = turn.length - 1;
     while (
@@ -193,8 +193,8 @@ export class Conversation extends DurableObject<Env> {
       turn[finish].type !== 'session.status_idle' &&
       turn[finish].type !== 'session.status_terminated'
     )
-      finish--;
-    if (finish < 0) return;
+      {finish--;}
+    if (finish < 0) {return;}
     const final = turn[finish];
     const text =
       final.type === 'session.status_idle' &&
@@ -212,7 +212,7 @@ export class Conversation extends DurableObject<Env> {
             .trim()
         : '';
     const reply = text
-      ? text.replaceAll('@', '@\u200b').slice(0, 1800)
+      ? text.replaceAll('@', '@\u200B').slice(0, 1800)
       : ERROR_REPLY;
     sql.exec(
       "UPDATE jobs SET phase = 'reply', reply = ? WHERE id = ?",

@@ -77,12 +77,12 @@ export const provision = async (
   save: (key: string, value: string) => void,
 ) => {
   const tools = agentTools;
-  let environmentId = options.environmentId;
+  let {environmentId} = options;
   if (environmentId) {
     const environment = await client.beta.environments.retrieve(environmentId);
-    const config = environment.config;
+    const {config} = environment;
     if (config.type !== 'cloud')
-      throw new Error('Existing environment is not a cloud environment');
+      {throw new Error('Existing environment is not a cloud environment');}
     if (config.networking.type !== 'unrestricted') {
       await client.beta.environments.update(environmentId, {
         config: { type: 'cloud', networking: { type: 'unrestricted' } },
@@ -102,7 +102,7 @@ export const provision = async (
     environmentId = environment.id;
     save('CMA_ENVIRONMENT_ID', environmentId);
   }
-  let agentId = options.agentId;
+  let {agentId} = options;
   if (agentId) {
     const agent = await client.beta.agents.retrieve(agentId);
     const toolset = agent.tools.length === 1 ? agent.tools[0] : undefined;
@@ -157,7 +157,7 @@ const main = async () => {
     !process.env.ANTHROPIC_MODEL ||
     !process.env.POC_WORKER_NAME
   )
-    throw new Error('Missing provisioning configuration');
+    {throw new Error('Missing provisioning configuration');}
   const result = await provision(
     new Anthropic(),
     {

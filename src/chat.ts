@@ -19,7 +19,7 @@ export class IngressAgent extends Agent<Env> {
       warn: () => {},
       error: () => {
         const context = this.errors.getStore();
-        if (context) context.failed = true;
+        if (context) {context.failed = true;}
         console.error('discord-ingress: SDK processing error');
       },
     };
@@ -41,8 +41,8 @@ export class IngressAgent extends Agent<Env> {
     const mention = new RegExp(`<@!?${this.env.DISCORD_APPLICATION_ID}>`, 'g');
     const reply = async (thread: Thread, message: Message) => {
       const raw = message.raw as { guild_id?: string; channel_id?: string };
-      const text = message.text.replace(mention, '').trim();
-      if (!raw.guild_id || !raw.channel_id || !text) return;
+      const text = message.text.replaceAll(mention, '').trim();
+      if (!raw.guild_id || !raw.channel_id || !text) {return;}
       const conversation = this.env.CONVERSATIONS.getByName(
         `${raw.guild_id}:${raw.channel_id}`,
       );
@@ -64,28 +64,28 @@ export class IngressAgent extends Agent<Env> {
   }
 
   async receive(event: unknown): Promise<number> {
-    if (!event || typeof event !== 'object') return 400;
+    if (!event || typeof event !== 'object') {return 400;}
     const envelope = event as {
       type?: unknown;
       data?: unknown;
       timestamp?: unknown;
     };
-    if (envelope.type !== 'GATEWAY_MESSAGE_CREATE') return 204;
+    if (envelope.type !== 'GATEWAY_MESSAGE_CREATE') {return 204;}
     const allowed = this.env.DISCORD_CHANNEL_IDS.split(',')
       .map((id) => id.trim())
       .filter(Boolean);
     if (!isAllowedMessage(envelope.data, this.env.DISCORD_GUILD_ID, allowed))
-      return 204;
+      {return 204;}
     const message = envelope.data as {
       channel_id: string;
-      mentions?: { id?: unknown }[];
+      mentions?: Array<{ id?: unknown }>;
     };
     const botId = this.env.DISCORD_APPLICATION_ID;
     if (
       !Array.isArray(message.mentions) ||
       !message.mentions.some((user) => user?.id === botId)
     )
-      return 204;
+      {return 204;}
     // Check Discord's authoritative metadata: a thread ID must not be accepted as a text channel.
     const channelResponse = await fetch(
       `https://discord.com/api/v10/channels/${encodeURIComponent(message.channel_id)}`,
@@ -93,7 +93,7 @@ export class IngressAgent extends Agent<Env> {
         headers: { Authorization: `Bot ${this.env.DISCORD_BOT_TOKEN}` },
       },
     );
-    if (!channelResponse.ok) return 503;
+    if (!channelResponse.ok) {return 503;}
     const channel = (await channelResponse.json()) as {
       id?: string;
       guild_id?: string;
@@ -104,7 +104,7 @@ export class IngressAgent extends Agent<Env> {
       channel.guild_id !== this.env.DISCORD_GUILD_ID ||
       channel.type !== 0
     )
-      return 204;
+      {return 204;}
     const request = new Request('https://internal.invalid/discord', {
       method: 'POST',
       headers: {

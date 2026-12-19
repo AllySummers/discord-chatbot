@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn(async () => ({ data: [{ type: 'user.message', id: 'input' }] })),
   list: vi.fn(),
 }));
-vi.mock('@anthropic-ai/sdk', () => ({
+vi.mock(import('@anthropic-ai/sdk'), () => ({
   default: class {
     beta = {
       sessions: {
@@ -23,7 +23,7 @@ import { Conversation } from '../src/conversation';
 const setup = () => {
   const db = new DatabaseSync(':memory:');
   const sql = {
-    exec: (query: string, ...params: (string | number | null)[]) => {
+    exec: (query: string, ...params: Array<string | number | null>) => {
       const rows = db.prepare(query).all(...params);
       return { toArray: () => rows, one: () => rows[0] };
     },
@@ -88,7 +88,7 @@ describe('durable CMA conversation', () => {
     await conversation.alarm();
     expect(postReply).not.toHaveBeenCalled();
     await conversation.alarm();
-    expect(postReply).toHaveBeenCalledWith('thread', 'Hello @\u200beveryone');
+    expect(postReply).toHaveBeenCalledWith('thread', 'Hello @\u200Beveryone');
     await conversation.alarm();
     expect(mocks.create).toHaveBeenCalledOnce();
     expect(mocks.send).toHaveBeenCalledTimes(2);

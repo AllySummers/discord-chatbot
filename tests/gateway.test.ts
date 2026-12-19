@@ -30,10 +30,8 @@ describe('gateway safeguards', () => {
       webhookUrl: 'https://example.com/hook',
       webhookSecret: '',
     };
-    expect(await gateway.start(credentials)).toHaveProperty('error');
-    expect(
-      await gateway.start({ ...credentials, webhookSecret: 'token' }),
-    ).toHaveProperty('error');
+    await expect(gateway.start(credentials)).resolves.toHaveProperty('error');
+    await expect(gateway.start({ ...credentials, webhookSecret: 'token' })).resolves.toHaveProperty('error');
     expect(storage.put).not.toHaveBeenCalled();
   });
 

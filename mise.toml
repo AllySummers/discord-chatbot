@@ -40,6 +40,44 @@ description = "Create or update the dedicated managed agent and environment"
 env.ANTHROPIC_MODEL = { required = true }
 env.POC_WORKER_NAME = { required = true }
 run = "node --env-file=.env.deploy scripts/provision.ts"
+
+[tasks.lint]
+tags = ["checks"]
+description = "Lint the entire repo"
+usage = '''
+arg "[paths]" var=#true help="The paths to lint" default="."
+
+flag "-f --fix" help="Apply safe fixes"
+flag "--fix-suggestions" help="Apply auto-fixable suggestions. May change program behaviour"
+flag "--fix-dangerously" help="Apply dangerous fixes and suggestions"
+flag "-S --skip" help="Skip the specified linting rules" var=#true {
+  arg <RULE>
+}
+flag "-O --only" help="Only run the specified linting rules" var=#true {
+  arg <RULE>
+}
+flag "-q --quiet" help="Run in quiet mode, which only outputs errors"
+flag "--format <FORMAT>" help="The format to output the results in" default="stylish" {
+  choices "checkstyle" "default" "github" "gitlab" "json" "junit" "stylish" "unix"
+}
+example "mise run lint --quiet" help="Report only lint errors"
+example "mise run lint --fix apps/api" help="Apply safe fixes in the API"
+'''
+
+# in oxlint, the `--allow all` means to suppress the lint for all rules,
+# and the `--deny <rule>` means to emit an error for that rule
+run = '''
+oxlint \
+  --format={{usage.format}} \
+  {% if usage.fix %}--fix {% endif %} \
+  {% if usage.fix_suggestions %}--fix-suggestions {% endif %} \
+  {% if usage.fix_dangerously %}--fix-dangerously {% endif %} \
+  {% if usage.quiet %}--quiet {% endif %} \
+  {% if usage.only %} --allow all {% for rule in usage.only %} --deny {{rule}} {% endfor %} {% endif %} \
+  {% for rule in usage.skip %}--allow {{rule}} {% endfor %} \
+  {% for path in usage.paths %}{{path}} {% endfor %}
+'''
+
 [tasks.format]
 tags = ["checks"]
 description = "Format the entire repo"

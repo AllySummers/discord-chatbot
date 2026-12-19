@@ -10,7 +10,7 @@ export interface CmaSettings {
 
 const userEvent = (userId: string, text: string) => {
   if (!userId || !text.trim() || text.length > 8000)
-    throw new Error('Invalid message input');
+    {throw new Error('Invalid message input');}
   return {
     type: 'user.message' as const,
     content: [
@@ -53,7 +53,7 @@ export const createCmaClient = (client: Anthropic, settings: CmaSettings) => {
         ...workspace,
       }),
     sendMessage: async (sessionId: string, userId: string, text: string) => {
-      if (!sessionId) throw new Error('Missing managed-agent session');
+      if (!sessionId) {throw new Error('Missing managed-agent session');}
       return client.beta.sessions.events.send(sessionId, {
         events: [userEvent(userId, text)],
         ...workspace,

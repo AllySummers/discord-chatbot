@@ -7,7 +7,7 @@ export default defineConfig({
   resolve: {
     alias: {
       'discord.js': fileURLToPath(
-        new URL('./src/compat/discord-gateway-unavailable.ts', import.meta.url),
+        new URL('src/compat/discord-gateway-unavailable.ts', import.meta.url),
       ),
     },
   },
