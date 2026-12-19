@@ -252,10 +252,8 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
   async alarm(): Promise<void> {
     try {
       await this.alarmInternal();
-    } catch (error) {
-      console.error("discord-gateway: alarm handler failed", {
-        error: String(error),
-      });
+    } catch {
+      console.error("discord-gateway: alarm handler failed");
       // Always reschedule — prevents permanent alarm loss after 6 retries
       await this.setAlarm(Date.now() + ALARM_FALLBACK_DELAY_MS);
     }
@@ -600,11 +598,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
 
       this.messageQueue = this.messageQueue
         .then(() => this.handleGatewayMessage(String(evt.data)))
-        .catch((err) =>
-          console.error("discord-gateway: message handler error", {
-            error: String(err),
-          }),
-        );
+        .catch(() => console.error("discord-gateway: message handler error"));
     });
 
     // Guard against double reconnect: both `error` and `close` events may fire
@@ -614,7 +608,6 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
 
       console.warn("discord-gateway: WebSocket closed", {
         code: evt.code,
-        reason: evt.reason,
       });
 
       this.upstream = null;
@@ -635,11 +628,8 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
         this.reconnectDisabled = true;
         this.messageQueue = this.messageQueue
           .then(() => this.stopReconnecting(evt.code, evt.reason))
-          .catch((error) =>
-            console.error("discord-gateway: stopReconnecting failed", {
-              error: String(error),
-              code: evt.code,
-            }),
+          .catch(() =>
+            console.error("discord-gateway: stopReconnecting failed", { code: evt.code }),
           );
         return;
       }
@@ -647,13 +637,13 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
       void this.reconnectWithBackoff({
         strategy: policy.canResume ? "resume-or-identify" : "identify-only",
         clearSession: !policy.canResume,
-        reason: `close ${evt.code}: ${evt.reason}`,
+        reason: `close ${evt.code}`,
       });
     });
 
-    ws.addEventListener("error", (evt) => {
+    ws.addEventListener("error", () => {
       if (this.upstream !== ws) return;
-      console.error("discord-gateway: WebSocket error", evt);
+      console.error("discord-gateway: WebSocket error");
       this.upstream = null;
 
       if (this.suppressReconnect) {
@@ -746,10 +736,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
       state.identifyCooldownUntil = null;
       state.reconnectDisabled = false;
       await this.saveState(state);
-      console.log("discord-gateway: READY", {
-        sessionId: state.sessionId,
-        user: ready.d.user?.username,
-      });
+      console.log("discord-gateway: READY");
       return;
     }
 
@@ -1039,10 +1026,10 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
         url: data.url,
         sessionStartLimit: data.session_start_limit,
       };
-    } catch (error) {
+    } catch {
       return {
         ok: false,
-        error: `failed to get gateway URL: ${String(error)}`,
+        error: "failed to get gateway URL",
         retryable: true,
       };
     }
@@ -1065,10 +1052,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     await this.saveState(state);
     await this.ctx.storage.deleteAlarm();
 
-    console.error("discord-gateway: stopped reconnecting due to close code", {
-      code,
-      reason,
-    });
+    console.error("discord-gateway: stopped reconnecting due to close code", { code });
   }
 
   // -- Storage helpers -----------------------------------------------------
