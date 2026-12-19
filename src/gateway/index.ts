@@ -32,12 +32,12 @@ import type { DiscordGatewayDO } from "./durable-object";
  * });
  * ```
  */
-export function getGatewayStub(
+export const getGatewayStub = (
   options: DiscordGatewayOptions,
-): DurableObjectStub<DiscordGatewayDO> {
+): DurableObjectStub<DiscordGatewayDO> => {
   const name = options.name ?? "default";
   const id = options.namespace.idFromName(name);
   return options.locationHint
     ? options.namespace.get(id, { locationHint: options.locationHint })
     : options.namespace.get(id);
-}
+};

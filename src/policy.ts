@@ -1,5 +1,5 @@
 /** Validate a raw Discord Gateway message before it reaches the Chat SDK. */
-export function isAllowedMessage(data: unknown, guildId: string, channelIds: readonly string[]): boolean {
+export const isAllowedMessage = (data: unknown, guildId: string, channelIds: readonly string[]): boolean => {
   if (!data || typeof data !== "object" || !guildId || channelIds.length === 0) return false;
   const message = data as Record<string, unknown>;
   const author = message.author;
@@ -9,4 +9,4 @@ export function isAllowedMessage(data: unknown, guildId: string, channelIds: rea
     typeof message.channel_id === "string" && channelIds.includes(message.channel_id) &&
     typeof message.id === "string" && typeof user.id === "string" &&
     user.bot !== true && message.webhook_id == null;
-}
+};

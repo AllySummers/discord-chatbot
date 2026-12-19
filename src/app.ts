@@ -5,15 +5,15 @@ const app = new Hono<{ Bindings: Env }>();
 
 app.get("/health", (c) => c.json({ status: "ok" }));
 
-function configuredSecret(value: string | undefined): value is string {
+const configuredSecret = (value: string | undefined): value is string => {
   return typeof value === "string" && value.length >= 32;
-}
+};
 
-function validSecrets(env: Env): boolean {
+const validSecrets = (env: Env): boolean => {
   return configuredSecret(env.GATEWAY_ADMIN_SECRET) && configuredSecret(env.GATEWAY_BRIDGE_SECRET) &&
     !!env.DISCORD_BOT_TOKEN && env.GATEWAY_ADMIN_SECRET !== env.GATEWAY_BRIDGE_SECRET &&
     env.GATEWAY_ADMIN_SECRET !== env.DISCORD_BOT_TOKEN && env.GATEWAY_BRIDGE_SECRET !== env.DISCORD_BOT_TOKEN;
-}
+};
 
 app.post("/internal/gateway", async (c) => {
   if (!validSecrets(c.env)) return c.text("Not configured", 503);

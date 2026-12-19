@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscordGatewayDO } from "../src/gateway/durable-object";
 
-function setup() {
+const setup = () => {
   const data = new Map<string, unknown>();
   const storage = {
     get: vi.fn(async (key: string) => data.get(key)),
@@ -10,7 +10,7 @@ function setup() {
   };
   const gateway = new DiscordGatewayDO({ storage } as unknown as DurableObjectState, {});
   return { gateway, storage, data };
-}
+};
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 

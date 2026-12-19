@@ -227,10 +227,10 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
   }
 
   /** Cloudflare alarms require finite integer epoch milliseconds. */
-  private async setAlarm(timestamp: number): Promise<void> {
+  private setAlarm = async (timestamp: number): Promise<void> => {
     if (!Number.isFinite(timestamp)) throw new Error("invalid alarm timestamp");
     await this.ctx.storage.setAlarm(Math.ceil(timestamp));
-  }
+  };
 
   // -- DO alarm handler ----------------------------------------------------
 
@@ -258,7 +258,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     }
   }
 
-  private async alarmInternal(): Promise<void> {
+  private alarmInternal = async (): Promise<void> => {
     // Immediate in-memory guard for races with terminal close handling.
     if (this.reconnectDisabled) return;
 
@@ -324,11 +324,11 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     // Send heartbeat and schedule the next one
     this.sendHeartbeat(state);
     await this.scheduleHeartbeat(state);
-  }
+  };
 
   // -- Connection management -----------------------------------------------
 
-  private async connectInternal(): Promise<ConnectInternalResult> {
+  private connectInternal = async (): Promise<ConnectInternalResult> => {
     const state = (await this.loadState()) ?? emptyState();
     if (this.upstream) return { ok: true };
 
@@ -435,9 +435,9 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     }
 
     return { ok: true };
-  }
+  };
 
-  private async disconnectInternal(): Promise<void> {
+  private disconnectInternal = async (): Promise<void> => {
     if (this.upstream) {
       this.suppressReconnect = true;
       try {
@@ -451,13 +451,13 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     this.reconnectDisabled = false;
     // Cancel any pending alarm (heartbeat, backoff, etc.)
     await this.ctx.storage.deleteAlarm();
-  }
+  };
 
-  private async reconnectWithBackoff(options?: {
+  private reconnectWithBackoff = async (options?: {
     strategy?: ReconnectStrategy;
     clearSession?: boolean;
     reason?: string;
-  }): Promise<void> {
+  }): Promise<void> => {
     const state = (await this.loadState()) ?? emptyState();
     const attempts = state.reconnectAttempts + 1;
 
@@ -497,16 +497,16 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
       reason: options?.reason,
     });
     await this.setAlarm(Date.now() + delay);
-  }
+  };
 
   /**
    * Schedule a delayed reconnect via alarm instead of blocking with setTimeout.
    * Used for op 7 (Reconnect) where Discord requires a minimum delay.
    */
-  private async reconnectWithMinDelay(options?: {
+  private reconnectWithMinDelay = async (options?: {
     strategy?: ReconnectStrategy;
     clearSession?: boolean;
-  }): Promise<void> {
+  }): Promise<void> => {
     const state = (await this.loadState()) ?? emptyState();
     state.wsUrl = null;
     state.heartbeatIntervalMs = null;
@@ -533,7 +533,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
 
     // Minimum 1-second delay via alarm — doesn't block the DO
     await this.setAlarm(Date.now() + 1000);
-  }
+  };
 
   /**
    * Sliding-window rate limiter: max RECONNECT_RATE_LIMIT reconnects
@@ -543,21 +543,21 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
    * The persistent `reconnectAttempts` backoff provides the primary
    * protection across evictions.
    */
-  private isReconnectRateLimited(): boolean {
+  private isReconnectRateLimited = (): boolean => {
     const now = Date.now();
     this.reconnectTimestamps = this.reconnectTimestamps.filter(
       (t) => now - t < RECONNECT_RATE_WINDOW_MS,
     );
     return this.reconnectTimestamps.length >= RECONNECT_RATE_LIMIT;
-  }
+  };
 
   // -- WebSocket management ------------------------------------------------
 
-  private async openWebSocket(
+  private openWebSocket = async (
     url: string,
   ): Promise<
     { ok: true } | { ok: false; error: string; retryable: boolean }
-  > {
+  > => {
     const wsUrl = toHttpUrl(url) + `?v=${GATEWAY_VERSION}&encoding=json`;
 
     let response: Response;
@@ -659,11 +659,11 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     });
 
     return { ok: true };
-  }
+  };
 
   // -- Gateway message handling --------------------------------------------
 
-  private async handleGatewayMessage(raw: string): Promise<void> {
+  private handleGatewayMessage = async (raw: string): Promise<void> => {
     let payload: { op: number; t?: string; s?: number; d?: unknown };
     try {
       payload = JSON.parse(raw);
@@ -703,12 +703,12 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
         );
         break;
     }
-  }
+  };
 
-  private async handleHello(
+  private handleHello = async (
     payload: GatewayHello,
     state: GatewayState,
-  ): Promise<void> {
+  ): Promise<void> => {
     state.heartbeatIntervalMs = payload.d.heartbeat_interval;
     state.lastHeartbeatAck = Date.now();
     await this.saveState(state);
@@ -719,12 +719,12 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     // Discord recommends first heartbeat at interval * jitter where jitter is [0, 1].
     const firstDelay = Math.floor(payload.d.heartbeat_interval * Math.random());
     await this.setAlarm(Date.now() + firstDelay);
-  }
+  };
 
-  private async handleDispatch(
+  private handleDispatch = async (
     payload: GatewayDispatch,
     state: GatewayState,
-  ): Promise<void> {
+  ): Promise<void> => {
     // READY — store session info for resume
     if (payload.t === "READY") {
       const ready = payload as GatewayReady;
@@ -753,14 +753,14 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     if (isForwardedEventType(payload.t)) {
       await this.forwardEvent(payload.t, payload.d);
     }
-  }
+  };
 
-  private async handleHeartbeatAck(state: GatewayState): Promise<void> {
+  private handleHeartbeatAck = async (state: GatewayState): Promise<void> => {
     state.lastHeartbeatAck = Date.now();
     await this.saveState(state);
-  }
+  };
 
-  private async handleReconnect(): Promise<void> {
+  private handleReconnect = async (): Promise<void> => {
     console.warn("discord-gateway: server requested reconnect");
     if (this.isReconnectRateLimited()) {
       console.warn(
@@ -771,12 +771,12 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     }
     this.reconnectTimestamps.push(Date.now());
     await this.reconnectWithMinDelay({ strategy: "resume-or-identify" });
-  }
+  };
 
-  private async handleInvalidSession(
+  private handleInvalidSession = async (
     payload: GatewayInvalidSession,
     state: GatewayState,
-  ): Promise<void> {
+  ): Promise<void> => {
     console.warn("discord-gateway: invalid session", {
       resumable: payload.d,
     });
@@ -806,11 +806,11 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     // Discord requires 1-5s wait before re-identifying
     const delay = 1000 + Math.random() * 4000;
     await this.setAlarm(Date.now() + delay);
-  }
+  };
 
   // -- Identify / Resume ---------------------------------------------------
 
-  private async identifyOrResume(state: GatewayState): Promise<void> {
+  private identifyOrResume = async (state: GatewayState): Promise<void> => {
     const ws = this.upstream;
     if (!ws) return;
 
@@ -897,22 +897,22 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     state.identifyCooldownUntil = null;
     state.reconnectStrategy = "resume-or-identify";
     await this.saveState(state);
-  }
+  };
 
   // -- Heartbeat -----------------------------------------------------------
 
-  private sendHeartbeat(state: GatewayState): void {
+  private sendHeartbeat = (state: GatewayState): void => {
     const ws = this.upstream;
     if (!ws) return;
     ws.send(
       JSON.stringify({ op: GatewayOpcode.Heartbeat, d: state.sequence }),
     );
-  }
+  };
 
-  private async scheduleHeartbeat(state: GatewayState): Promise<void> {
+  private scheduleHeartbeat = async (state: GatewayState): Promise<void> => {
     if (!state.heartbeatIntervalMs) return;
     await this.setAlarm(Date.now() + state.heartbeatIntervalMs);
-  }
+  };
 
   // -- Event forwarding (Chat SDK protocol) --------------------------------
 
@@ -926,10 +926,10 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
    *
    * Retries once on failure with a short delay.
    */
-  private async forwardEvent(
+  private forwardEvent = async (
     eventType: string,
     data: unknown,
-  ): Promise<void> {
+  ): Promise<void> => {
     const creds = await this.loadCredentials();
     if (!creds?.webhookSecret || creds.webhookSecret === creds.botToken) {
       await this.recordForwardFailure();
@@ -977,23 +977,23 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
       }
     }
     await this.recordForwardFailure();
-  }
+  };
 
-  private async recordForwardFailure(): Promise<void> {
+  private recordForwardFailure = async (): Promise<void> => {
     const count = (await this.ctx.storage.get<number>(FORWARD_FAILURES_KEY)) ?? 0;
     await this.ctx.storage.put(FORWARD_FAILURES_KEY, count + 1);
-  }
+  };
 
   // -- Gateway URL resolution ----------------------------------------------
 
-  private async getGatewayInfo(botToken: string): Promise<
+  private getGatewayInfo = async (botToken: string): Promise<
     | {
         ok: true;
         url: string;
         sessionStartLimit: GatewayBotResponse["session_start_limit"];
       }
     | { ok: false; error: string; retryable: boolean; status?: number }
-  > {
+  > => {
     try {
       const response = await fetch(GATEWAY_BOT_URL, {
         headers: { Authorization: `Bot ${botToken}` },
@@ -1032,9 +1032,9 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
         retryable: true,
       };
     }
-  }
+  };
 
-  private async stopReconnecting(code: number, reason: string): Promise<void> {
+  private stopReconnecting = async (code: number, reason: string): Promise<void> => {
     const state = (await this.loadState()) ?? emptyState();
     const policy = classifyCloseCode(code);
 
@@ -1052,32 +1052,32 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     await this.ctx.storage.deleteAlarm();
 
     console.error("discord-gateway: stopped reconnecting due to close code", { code });
-  }
+  };
 
   // -- Storage helpers -----------------------------------------------------
 
-  private async loadCredentials(): Promise<StoredCredentials | null> {
+  private loadCredentials = async (): Promise<StoredCredentials | null> => {
     if (this.cachedCredentials) return this.cachedCredentials;
     const creds =
       await this.ctx.storage.get<StoredCredentials>(CREDENTIALS_KEY);
     this.cachedCredentials = creds ?? null;
     return this.cachedCredentials;
-  }
+  };
 
-  private async loadState(): Promise<GatewayState | null> {
+  private loadState = async (): Promise<GatewayState | null> => {
     const state = await this.ctx.storage.get<Partial<GatewayState>>(STATE_KEY);
     if (!state) return null;
     return normalizeState(state);
-  }
+  };
 
-  private async saveState(state: GatewayState): Promise<void> {
+  private saveState = async (state: GatewayState): Promise<void> => {
     await this.ctx.storage.put(STATE_KEY, state);
-  }
+  };
 }
 
 // -- Helpers ---------------------------------------------------------------
 
-function emptyState(): GatewayState {
+const emptyState = (): GatewayState => {
   return {
     wsUrl: null,
     resumeGatewayUrl: null,
@@ -1095,9 +1095,9 @@ function emptyState(): GatewayState {
     sessionStartMaxConcurrency: null,
     reconnectDisabled: false,
   };
-}
+};
 
-function normalizeState(state: Partial<GatewayState>): GatewayState {
+const normalizeState = (state: Partial<GatewayState>): GatewayState => {
   return {
     ...emptyState(),
     ...state,
@@ -1105,26 +1105,26 @@ function normalizeState(state: Partial<GatewayState>): GatewayState {
     reconnectStrategy: state.reconnectStrategy ?? "resume-or-identify",
     reconnectDisabled: state.reconnectDisabled ?? false,
   };
-}
+};
 
-function canResume(state: GatewayState): boolean {
+const canResume = (state: GatewayState): boolean => {
   return (
     state.reconnectStrategy !== "identify-only" &&
     !!state.sessionId &&
     state.sequence !== null
   );
-}
+};
 
-function classifyCloseCode(code: number): {
+const classifyCloseCode = (code: number): {
   shouldReconnect: boolean;
   canResume: boolean;
-} {
+} => {
   const shouldReconnect = !NON_RECONNECTABLE_CLOSE_CODES.has(code);
   const canResume = shouldReconnect && !NON_RESUMABLE_CLOSE_CODES.has(code);
   return { shouldReconnect, canResume };
-}
+};
 
-function isPrivateHostname(hostname: string): boolean {
+const isPrivateHostname = (hostname: string): boolean => {
   const lower = hostname.toLowerCase();
 
   if (
@@ -1140,9 +1140,9 @@ function isPrivateHostname(hostname: string): boolean {
   }
 
   return false;
-}
+};
 
-function isPrivateIpv4(host: string): boolean {
+const isPrivateIpv4 = (host: string): boolean => {
   const parts = host.split(".");
   if (parts.length !== 4) return false;
 
@@ -1160,9 +1160,9 @@ function isPrivateIpv4(host: string): boolean {
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168)
   );
-}
+};
 
-function isPrivateIpv6(host: string): boolean {
+const isPrivateIpv6 = (host: string): boolean => {
   // Handle IPv4-mapped IPv6 literals (e.g. ::ffff:127.0.0.1)
   if (host.includes(".")) {
     const ipv4 = host.slice(host.lastIndexOf(":") + 1);
@@ -1176,15 +1176,15 @@ function isPrivateIpv6(host: string): boolean {
 
   // Unique local fc00::/7 and link-local fe80::/10
   return /^f[c-d]/i.test(lower) || /^fe[89ab]/i.test(lower);
-}
+};
 
-function isForwardedEventType(t: string): t is ForwardedEventType {
+const isForwardedEventType = (t: string): t is ForwardedEventType => {
   return (FORWARDED_EVENT_TYPES as readonly string[]).includes(t);
-}
+};
 
 /** Convert wss:// to https:// for Cloudflare's fetch-based WebSocket upgrade */
-function toHttpUrl(url: string): string {
+const toHttpUrl = (url: string): string => {
   if (url.startsWith("wss://")) return "https://" + url.slice(6);
   if (url.startsWith("ws://")) return "http://" + url.slice(5);
   return url;
-}
+};
