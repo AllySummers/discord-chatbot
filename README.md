@@ -1,6 +1,6 @@
 # Discord + Claude Managed Agents PoC
 
-This project is an early scaffold. It does not yet connect to Discord, receive events, invoke Claude Managed Agents, or provide administrative controls. Do not deploy it as a working bot.
+This is an early Gateway echo experiment. It does not yet call Claude Managed Agents, and has not been tested against Discord or deployed. Do not treat delivery as reliable or use private data.
 
 Install the pinned tools with mise, then run:
 
@@ -12,6 +12,10 @@ mise run build
 mise run dev
 ```
 
-The Worker currently exposes only `GET /health`. The Gateway Durable Object is exported and configured with SQLite storage, but is not reachable through a public control route. Local tests use a mock Workers runtime and do not establish Discord or Cloudflare compatibility.
+The Worker exposes `GET /health`, an authenticated Gateway bridge, and authenticated Gateway start, stop and status controls. It sends a fixed acknowledgement to permitted ordinary messages; no conversation content is echoed. Only explicitly allowed guild text channels are accepted. Threads are rejected, even when their parent is allowed. The Discord adapter may create a new thread in response to a direct mention; follow-up messages in that thread are currently rejected. Reactions are ignored.
 
-The imported Gateway implementation and its known event-loss window are described in [docs/gateway.md](docs/gateway.md). A live deployment, resource provisioning, and paid testing require operator approval. Never put credentials in source control.
+For local development, set `DISCORD_APPLICATION_ID`, `DISCORD_GUILD_ID`, `DISCORD_CHANNEL_IDS` (comma-separated text channel IDs) and `PUBLIC_BASE_URL` as environment variables before starting `mise run dev` or `mise run build`. The public base URL must be a fixed HTTPS origin for the deployed Worker; the Gateway cannot forward to localhost. These are ordinary configuration values, not credentials. Provide `DISCORD_BOT_TOKEN`, `GATEWAY_BRIDGE_SECRET`, and `GATEWAY_ADMIN_SECRET` via ignored `.dev.vars` for local testing and Cloudflare secret facilities for deployment. Each independent Gateway secret must be at least 32 characters and must differ from the other secret and the bot token. Never commit credentials.
+
+With the admin secret, `POST /admin/gateway/start`, `POST /admin/gateway/stop`, and `POST /admin/gateway/status` use a Bearer authorization header. The bridge accepts only the separate bridge secret. Do not expose the bot token as either secret. Never provide the secret as a command-line argument in a shared shell history.
+
+The adapter's built-in Node Gateway listener is disabled for Worker builds; the separate Gateway Durable Object is responsible for that connection. The imported Gateway implementation, build shim and known event-loss window are described in [docs/gateway.md](docs/gateway.md). Live deployment, cloud resource provisioning, and paid testing require operator approval. A local health or synthetic policy test is not a live Discord test.

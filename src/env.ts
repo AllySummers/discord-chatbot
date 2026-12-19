@@ -1,0 +1,14 @@
+import type { DiscordGatewayDO } from "./gateway/durable-object";
+import type { IngressAgent } from "./chat";
+
+export interface Env {
+  DISCORD_GATEWAY: DurableObjectNamespace<DiscordGatewayDO>;
+  INGRESS: DurableObjectNamespace<IngressAgent>;
+  DISCORD_BOT_TOKEN: string;
+  GATEWAY_BRIDGE_SECRET: string;
+  GATEWAY_ADMIN_SECRET: string;
+  DISCORD_APPLICATION_ID: string;
+  DISCORD_GUILD_ID: string;
+  DISCORD_CHANNEL_IDS: string;
+  PUBLIC_BASE_URL: string;
+}
