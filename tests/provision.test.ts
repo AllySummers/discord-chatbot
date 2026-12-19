@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type Anthropic from '@anthropic-ai/sdk';
-import { provision } from '../mise-tasks/provision';
+import { agentTools, provision } from '../mise-tasks/provision';
 
 const options = { name: 'test', model: 'model', prompt: 'prompt' };
 const environment = {
@@ -15,19 +15,7 @@ const agent = {
   mcp_servers: [],
   skills: [],
   multiagent: null,
-  tools: [
-    {
-      type: 'agent_toolset_20260401',
-      default_config: { enabled: false },
-      configs: ['bash', 'read', 'write', 'web_search', 'web_fetch'].map(
-        (name) => ({
-          name,
-          enabled: true,
-          permission_policy: { type: 'always_allow' },
-        }),
-      ),
-    },
-  ],
+  tools: agentTools,
 };
 const setup = () => {
   const environments = {
@@ -48,7 +36,9 @@ const setup = () => {
     environments,
     agents,
     memoryStores,
-    client: { beta: { environments, agents, memoryStores } } as unknown as Anthropic,
+    client: {
+      beta: { environments, agents, memoryStores },
+    } as unknown as Anthropic,
   };
 };
 
@@ -73,14 +63,14 @@ describe('managed agent provisioning', () => {
     );
     expect(agents.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        tools: [
+        tools: expect.arrayContaining([
           expect.objectContaining({
             configs: expect.arrayContaining([
               expect.objectContaining({ name: 'web_search', enabled: true }),
               expect.objectContaining({ name: 'web_fetch', enabled: true }),
             ]),
           }),
-        ],
+        ]),
       }),
     );
     expect(memoryStores.create).toHaveBeenCalledWith(
@@ -105,6 +95,32 @@ describe('managed agent provisioning', () => {
     expect(agents.update).not.toHaveBeenCalled();
     expect(memoryStores.create).toHaveBeenCalledOnce();
     expect(memoryStores.retrieve).toHaveBeenCalledWith('memory-store');
+  });
+
+  it('registers Discord tools on an existing agent that has only the built-ins', async () => {
+    const { client, agents } = setup();
+    agents.retrieve.mockResolvedValueOnce({
+      ...agent,
+      tools: agentTools.slice(0, 1),
+    });
+    await provision(
+      client,
+      {
+        ...options,
+        agentId: 'agent',
+        environmentId: 'env',
+        memoryStoreId: 'memory-store',
+      },
+      vi.fn(),
+    );
+    expect(agents.update).toHaveBeenCalledWith(
+      'agent',
+      expect.objectContaining({
+        tools: expect.arrayContaining([
+          expect.objectContaining({ type: 'custom' }),
+        ]),
+      }),
+    );
   });
 
   it('updates an existing limited environment to unrestricted networking', async () => {

@@ -3,6 +3,7 @@ import { createDiscordAdapter, type DiscordAdapter } from '@chat-adapter/discord
 import { Agent } from 'agents';
 import { createChatSdkState } from 'agents/chat-sdk';
 import { Chat, type Logger, type Message, type Thread } from 'chat';
+import { DiscordToolError, runDiscordTool } from './discord-tools';
 import type { Env } from './env';
 import { isAllowedMessage } from './policy';
 
@@ -64,6 +65,31 @@ export class IngressAgent extends Agent<Env> {
 
   public async startTyping(threadId: string): Promise<void> {
     await this.postToChannel(threadId, 'typing');
+  }
+
+  public async runDiscordTool(
+    threadId: string,
+    messageId: string,
+    name: string,
+    input: unknown,
+  ): Promise<{ content: string; isError: boolean }> {
+    const { channelId } = this.discord.decodeThreadId(threadId);
+    try {
+      const value = await runDiscordTool(
+        this.env.DISCORD_BOT_TOKEN,
+        this.env.DISCORD_GUILD_ID,
+        channelId,
+        messageId,
+        name,
+        input,
+      );
+      return { content: JSON.stringify(value), isError: false };
+    } catch (error) {
+      if (error instanceof DiscordToolError) {
+        return { content: error.message, isError: true };
+      }
+      throw error;
+    }
   }
 
   public async postReply(

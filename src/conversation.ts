@@ -19,6 +19,7 @@ interface Job {
 const POLL_MS = 5000;
 const TYPING_MS = 7000;
 const MAX_RUN_MS = 15 * 60 * 1000;
+const MAX_TOOL_CALLS = 10;
 const ERROR_REPLY =
   "Sorry, I couldn't complete that request. Please try again.";
 
@@ -339,6 +340,67 @@ export class Conversation extends DurableObject<Env> {
       return false;
     }
     const final = turn[finish];
+    if (
+      final.type === 'session.status_idle' &&
+      final.stop_reason.type === 'requires_action'
+    ) {
+      if (Date.now() < job.started_at + MAX_RUN_MS) {
+        const pending = new Set(final.stop_reason.event_ids);
+        for (const event of turn) {
+          if (event.type === 'user.custom_tool_result') {
+            pending.delete(event.custom_tool_use_id);
+          }
+        }
+        const calls = turn.filter(
+          (event) => event.type === 'agent.custom_tool_use',
+        );
+        const unanswered = calls.filter(
+          ({ id, evaluated_permission }) =>
+            pending.has(id) &&
+            (evaluated_permission === undefined ||
+              evaluated_permission === 'allow'),
+        );
+        if (
+          unanswered.length === pending.size &&
+          calls.length <= MAX_TOOL_CALLS
+        ) {
+          for (const call of unanswered) {
+            if (Date.now() >= job.started_at + MAX_RUN_MS) {
+              return false;
+            }
+            let result: { content: string; isError: boolean };
+            try {
+              // Keep cross-channel tool calls sequential to bound Discord API rate and job duration.
+              // oxlint-disable-next-line eslint/no-await-in-loop
+              result = await this.env.INGRESS.getByName(
+                'default',
+              ).runDiscordTool(job.thread_id, job.id, call.name, call.input);
+            } catch {
+              result = { content: 'Discord tool failed.', isError: true };
+            }
+            if (result.isError) {
+              console.warn('discord: tool request rejected');
+            }
+            // oxlint-disable-next-line eslint/no-await-in-loop
+            await client.beta.sessions.events.send(sessionId, {
+              events: [
+                {
+                  type: 'user.custom_tool_result',
+                  custom_tool_use_id: call.id,
+                  is_error: result.isError,
+                  content: [{ type: 'text', text: result.content }],
+                },
+              ],
+            });
+          }
+          return false;
+        }
+        console.warn('cma: unsupported tool pause or tool call limit reached');
+      }
+      this.ctx.storage.sql.exec('DELETE FROM conversation');
+      this.saveReply(job.id, ERROR_REPLY);
+      return true;
+    }
     if (final.type === 'session.status_terminated') {
       this.ctx.storage.sql.exec('DELETE FROM conversation');
     }

@@ -43,13 +43,17 @@ const setup = (legacySession = false, signingKey?: string) => {
   const startTyping = vi
     .fn<(threadId: string) => Promise<void>>()
     .mockResolvedValue(undefined);
+  const runDiscordTool = vi.fn(async () => ({
+    content: '{"name":"general"}',
+    isError: false,
+  }));
   const env = {
     ANTHROPIC_API_KEY: 'key',
     ANTHROPIC_WEBHOOK_SIGNING_KEY: signingKey,
     CMA_AGENT_ID: 'agent',
     CMA_ENVIRONMENT_ID: 'env',
     CMA_MEMORY_STORE_ID: 'shared-store',
-    INGRESS: { getByName: () => ({ postReply, startTyping }) },
+    INGRESS: { getByName: () => ({ postReply, startTyping, runDiscordTool }) },
   } as unknown as Env;
   let alarm: number | null = null;
   const ctx = {
@@ -67,15 +71,115 @@ const setup = (legacySession = false, signingKey?: string) => {
     db,
     postReply,
     startTyping,
+    runDiscordTool,
   };
 };
 
-afterEach(() => {
-  vi.clearAllMocks();
-  vi.restoreAllMocks();
-});
-
 describe('durable CMA conversation', () => {
+  afterEach(() => {
+    vi.clearAllMocks();
+    vi.restoreAllMocks();
+    mocks.list.mockReset();
+  });
+
+  it('answers a webhook tool pause once and posts only after the resumed turn ends', async () => {
+    const pause = async function* () {
+      yield {
+        id: 'pause',
+        type: 'session.status_idle',
+        stop_reason: { type: 'requires_action', event_ids: ['call'] },
+      };
+      yield {
+        id: 'call',
+        type: 'agent.custom_tool_use',
+        name: 'discord_get_channel',
+        input: {},
+      };
+      yield { id: 'input', type: 'user.message' };
+    };
+    const answered = async function* () {
+      yield {
+        id: 'result',
+        type: 'user.custom_tool_result',
+        custom_tool_use_id: 'call',
+      };
+      yield {
+        id: 'pause',
+        type: 'session.status_idle',
+        stop_reason: { type: 'requires_action', event_ids: ['call'] },
+      };
+      yield {
+        id: 'call',
+        type: 'agent.custom_tool_use',
+        name: 'discord_get_channel',
+        input: {},
+      };
+      yield { id: 'input', type: 'user.message' };
+    };
+    const finished = async function* () {
+      yield {
+        id: 'end',
+        type: 'session.status_idle',
+        stop_reason: { type: 'end_turn' },
+      };
+      yield {
+        id: 'reply',
+        type: 'agent.message',
+        content: [{ type: 'text', text: 'Channel found' }],
+      };
+      yield {
+        id: 'result',
+        type: 'user.custom_tool_result',
+        custom_tool_use_id: 'call',
+      };
+      yield { id: 'input', type: 'user.message' };
+    };
+    mocks.list
+      .mockImplementationOnce(pause)
+      .mockImplementationOnce(answered)
+      .mockImplementationOnce(finished);
+    const { conversation, db, postReply, runDiscordTool } = setup(false, 'key');
+    await conversation.enqueue(
+      'trigger',
+      'thread',
+      'user',
+      'Tell me about this channel',
+    );
+    await conversation.alarm();
+    await conversation.onSessionEvent('session', false);
+    expect(runDiscordTool).toHaveBeenCalledExactlyOnceWith(
+      'thread',
+      'trigger',
+      'discord_get_channel',
+      {},
+    );
+    expect(mocks.send).toHaveBeenLastCalledWith('session', {
+      events: [
+        {
+          type: 'user.custom_tool_result',
+          custom_tool_use_id: 'call',
+          is_error: false,
+          content: [{ type: 'text', text: '{"name":"general"}' }],
+        },
+      ],
+    });
+    await conversation.onSessionEvent('session', false);
+    expect(runDiscordTool).toHaveBeenCalledOnce();
+    expect(postReply).not.toHaveBeenCalled();
+    await conversation.onSessionEvent('session', false);
+    expect(db.prepare('SELECT phase, reply FROM jobs').get()).toEqual({
+      phase: 'reply',
+      reply: 'Channel found',
+    });
+    await conversation.alarm();
+    expect(postReply).toHaveBeenCalledExactlyOnceWith(
+      'thread',
+      'trigger',
+      'Channel found',
+    );
+    db.close();
+  });
+
   it('serializes channel messages, reuses the session, and posts only text after end_turn', async () => {
     mocks.list.mockImplementation(() => {
       const events = [

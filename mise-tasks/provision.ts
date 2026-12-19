@@ -5,7 +5,9 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import Anthropic from '@anthropic-ai/sdk';
+import { discordTools } from '../src/discord-tools.ts';
 
 const configPath = '.env.config';
 const saveId = (key: string, value: string) => {
@@ -21,54 +23,56 @@ const saveId = (key: string, value: string) => {
   );
 };
 
-export const agentTools: Anthropic.Beta.Agents.AgentCreateParams['tools'] = [
-  {
-    type: 'agent_toolset_20260401',
-    default_config: { enabled: true },
-    configs: [
-      {
-        name: 'bash',
-        enabled: true,
-        permission_policy: { type: 'always_allow' },
-      },
-      {
-        name: 'edit',
-        enabled: true,
-        permission_policy: { type: 'always_allow' },
-      },
-      {
-        name: 'glob',
-        enabled: true,
-        permission_policy: { type: 'always_allow' },
-      },
-      {
-        name: 'grep',
-        enabled: true,
-        permission_policy: { type: 'always_allow' },
-      },
-      {
-        name: 'read',
-        enabled: true,
-        permission_policy: { type: 'always_allow' },
-      },
-      {
-        name: 'write',
-        enabled: true,
-        permission_policy: { type: 'always_allow' },
-      },
-      {
-        name: 'web_search',
-        enabled: true,
-        permission_policy: { type: 'always_allow' },
-      },
-      {
-        name: 'web_fetch',
-        enabled: true,
-        permission_policy: { type: 'always_allow' },
-      },
-    ],
-  },
-];
+const builtins = {
+  type: 'agent_toolset_20260401',
+  default_config: { enabled: true },
+  configs: [
+    {
+      name: 'bash',
+      enabled: true,
+      permission_policy: { type: 'always_allow' },
+    },
+    {
+      name: 'edit',
+      enabled: true,
+      permission_policy: { type: 'always_allow' },
+    },
+    {
+      name: 'glob',
+      enabled: true,
+      permission_policy: { type: 'always_allow' },
+    },
+    {
+      name: 'grep',
+      enabled: true,
+      permission_policy: { type: 'always_allow' },
+    },
+    {
+      name: 'read',
+      enabled: true,
+      permission_policy: { type: 'always_allow' },
+    },
+    {
+      name: 'write',
+      enabled: true,
+      permission_policy: { type: 'always_allow' },
+    },
+    {
+      name: 'web_search',
+      enabled: true,
+      permission_policy: { type: 'always_allow' },
+    },
+    {
+      name: 'web_fetch',
+      enabled: true,
+      permission_policy: { type: 'always_allow' },
+    },
+  ],
+} satisfies Anthropic.Beta.Agents.BetaManagedAgentsAgentToolset20260401Params;
+
+export const agentTools: NonNullable<
+  Anthropic.Beta.Agents.AgentCreateParams['tools']
+> = [builtins, ...discordTools];
 
 export const provision = async (
   client: Anthropic,
@@ -124,19 +128,33 @@ export const provision = async (
   let {agentId} = options;
   if (agentId) {
     const agent = await client.beta.agents.retrieve(agentId);
-    const toolset = agent.tools.length === 1 ? agent.tools[0] : undefined;
-    const expectedNames = ['bash', 'read', 'write', 'web_search', 'web_fetch'];
+    const toolset = agent.tools.find(
+      (entry) => entry.type === 'agent_toolset_20260401',
+    );
     const safeTools =
-      toolset?.type === 'agent_toolset_20260401' &&
-      !toolset.default_config.enabled &&
-      toolset.configs.length === expectedNames.length &&
-      toolset.configs.every(
-        (tool) =>
-          expectedNames.includes(tool.name) &&
-          tool.enabled &&
-          tool.permission_policy.type === 'always_allow' &&
-          (!(tool.name === 'web_search' || tool.name === 'web_fetch') ||
-            (!tool.allowed_domains?.length && !tool.blocked_domains?.length)),
+      agent.tools.length === 1 + discordTools.length &&
+      toolset?.default_config.enabled === builtins.default_config.enabled &&
+      toolset.configs.length === builtins.configs.length &&
+      builtins.configs.every(({ name }) =>
+        toolset.configs.some(
+          (entry) =>
+            entry.name === name &&
+            entry.enabled &&
+            entry.permission_policy.type === 'always_allow' &&
+            (!(entry.name === 'web_search' || entry.name === 'web_fetch') ||
+              (!entry.allowed_domains?.length &&
+                !entry.blocked_domains?.length)),
+        ),
+      ) &&
+      discordTools.every((expected) =>
+        agent.tools.some(
+          (entry) =>
+            entry.type === 'custom' &&
+            entry.name === expected.name &&
+            entry.description === expected.description &&
+            entry.permission_policy?.type === 'always_allow' &&
+            isDeepStrictEqual(entry.input_schema, expected.input_schema),
+        ),
       );
     if (
       agent.system !== options.prompt ||

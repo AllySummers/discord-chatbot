@@ -1,0 +1,148 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runDiscordTool } from '../src/discord-tools';
+
+const guild = '100000000000000001';
+const origin = '100000000000000002';
+const target = '100000000000000003';
+const trigger = '100000000000000004';
+const message = '100000000000000005';
+const channelUrl = `https://discord.com/channels/${guild}/${target}`;
+const metadata = {
+  id: target,
+  guild_id: guild,
+  type: 0,
+  name: 'help',
+  topic: 'Read the pins',
+  permission_overwrites: [],
+};
+const roles = [{ id: guild, permissions: '66560' }];
+const entry = {
+  id: message,
+  author: { username: 'helper' },
+  content: 'See the FAQ',
+  timestamp: '2026-01-01T00:00:00Z',
+};
+const run = (name: string, args: object) =>
+  runDiscordTool('token', guild, origin, trigger, name, args);
+
+describe('Discord tools', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    {
+      name: 'discord_get_message',
+      args: { message: `${channelUrl}/${message}` },
+      path: `/messages/${message}`,
+      response: entry,
+    },
+    {
+      name: 'discord_recent_messages',
+      args: { channel: `<#${target}>`, limit: 2 },
+      path: '/messages?limit=2',
+      response: [entry],
+    },
+    {
+      name: 'discord_list_pins',
+      args: { channel: channelUrl },
+      path: '/messages/pins?limit=10',
+      response: { items: [{ message: entry }], has_more: false },
+    },
+  ])(
+    'reads $name in another public channel',
+    async ({ name, args, path, response }) => {
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(metadata))
+        .mockResolvedValueOnce(Response.json(roles))
+        .mockResolvedValueOnce(Response.json(response));
+      vi.stubGlobal('fetch', fetchMock);
+      expect(JSON.stringify(await run(name, args))).toContain(
+        `${channelUrl}/${message}`,
+      );
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        `https://discord.com/api/v10/channels/${target}${path}`,
+        expect.objectContaining({ method: 'GET' }),
+      );
+    },
+  );
+
+  it('returns only the useful public channel metadata', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(metadata))
+        .mockResolvedValueOnce(Response.json(roles)),
+    );
+    await expect(
+      run('discord_get_channel', { channel: target }),
+    ).resolves.toEqual({
+      id: target,
+      name: 'help',
+      topic: 'Read the pins',
+      url: channelUrl,
+    });
+  });
+
+  it('rejects a returned channel from another guild before requesting its history', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ...metadata, guild_id: target }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      run('discord_recent_messages', { channel: target }),
+    ).rejects.toThrow('in this server');
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('does not read channels with restricted everyone or member access', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          ...metadata,
+          permission_overwrites: [
+            { id: '100000000000000006', type: 0, allow: '0', deny: '1024' },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(Response.json(roles));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      run('discord_recent_messages', { channel: target }),
+    ).rejects.toThrow('not readable by everyone');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['👍', '%F0%9F%91%8D'],
+    [`<:wave:${message}>`, `wave%3A${message}`],
+    [`<a:wave:${message}>`, `wave%3A${message}`],
+    [`wave:${message}`, `wave%3A${message}`],
+  ])('puts %s on the triggering message', async (emoji, encoded) => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await run('discord_add_reaction', { emoji });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      `https://discord.com/api/v10/channels/${origin}/messages/${trigger}/reactions/${encoded}/@me`,
+      expect.objectContaining({ method: 'PUT' }),
+    );
+  });
+
+  it('rejects malformed emoji or a caller-supplied reaction target before fetching', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      run('discord_add_reaction', { emoji: '👍🎉' }),
+    ).rejects.toThrow('one Unicode emoji or a Discord custom emoji');
+    await expect(
+      run('discord_add_reaction', { emoji: '<a:wave:123>' }),
+    ).rejects.toThrow('one Unicode emoji or a Discord custom emoji');
+    await expect(
+      run('discord_add_reaction', { emoji: '👍', channel: target, message }),
+    ).rejects.toThrow('Unrecognized');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

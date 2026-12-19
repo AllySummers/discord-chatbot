@@ -8,7 +8,9 @@
     "@chat-adapter/discord": "4.49.0",
     "agents": "0.37.1",
     "chat": "4.49.0",
-    "hono": "5.0.3"
+    "discord-api-types": "0.38.64",
+    "hono": "5.0.3",
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.2.0",
