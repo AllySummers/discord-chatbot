@@ -1,3 +1,6 @@
+[env]
+_.file = ".env.config"
+
 [tools]
 node = "26.15.1"
 pnpm = "12.30.1"
