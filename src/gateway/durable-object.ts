@@ -149,11 +149,14 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
    *
    * @returns `{ status: "connecting" }` on success, `{ error: string }` on failure.
    */
-  async connect(
+  async start(
     credentials: GatewayCredentials,
   ): Promise<{ status: "connecting" } | { error: string }> {
     if (!credentials.botToken || !credentials.webhookUrl) {
       return { error: "botToken and webhookUrl are required" };
+    }
+    if (!credentials.webhookSecret || credentials.webhookSecret === credentials.botToken) {
+      return { error: "an independent webhookSecret is required" };
     }
 
     // Validate webhookUrl is a valid HTTPS URL and safe target
@@ -180,7 +183,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     await this.ctx.storage.put(CREDENTIALS_KEY, stored);
     this.cachedCredentials = stored;
 
-    // Explicit connect() should clear terminal reconnect-disabled mode.
+    // Explicit start() should clear terminal reconnect-disabled mode.
     const existingState = (await this.loadState()) ?? emptyState();
     existingState.reconnectDisabled = false;
     await this.saveState(existingState);
@@ -222,6 +225,12 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     };
   }
 
+  /** Cloudflare alarms require finite integer epoch milliseconds. */
+  private async setAlarm(timestamp: number): Promise<void> {
+    if (!Number.isFinite(timestamp)) throw new Error("invalid alarm timestamp");
+    await this.ctx.storage.setAlarm(Math.ceil(timestamp));
+  }
+
   // -- DO alarm handler ----------------------------------------------------
 
   /**
@@ -246,7 +255,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
         error: String(error),
       });
       // Always reschedule — prevents permanent alarm loss after 6 retries
-      await this.ctx.storage.setAlarm(Date.now() + ALARM_FALLBACK_DELAY_MS);
+      await this.setAlarm(Date.now() + ALARM_FALLBACK_DELAY_MS);
     }
   }
 
@@ -273,7 +282,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
 
     // Identify cooldown window from /gateway/bot session_start_limit.
     if (state.identifyCooldownUntil && Date.now() < state.identifyCooldownUntil) {
-      await this.ctx.storage.setAlarm(state.identifyCooldownUntil);
+      await this.setAlarm(state.identifyCooldownUntil);
       return;
     }
 
@@ -375,7 +384,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     if (needsIdentify) {
       const now = Date.now();
       if (state.identifyCooldownUntil && now < state.identifyCooldownUntil) {
-        await this.ctx.storage.setAlarm(state.identifyCooldownUntil);
+        await this.setAlarm(state.identifyCooldownUntil);
         return {
           ok: false,
           error: "identify cooldown active",
@@ -392,7 +401,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
         state.identifyCooldownUntil = now + state.sessionStartResetAfterMs;
         state.wsUrl = null;
         await this.saveState(state);
-        await this.ctx.storage.setAlarm(state.identifyCooldownUntil);
+        await this.setAlarm(state.identifyCooldownUntil);
         return {
           ok: false,
           error: "session start limit exhausted; waiting for reset",
@@ -488,7 +497,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
       strategy: state.reconnectStrategy,
       reason: options?.reason,
     });
-    await this.ctx.storage.setAlarm(Date.now() + delay);
+    await this.setAlarm(Date.now() + delay);
   }
 
   /**
@@ -524,7 +533,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     }
 
     // Minimum 1-second delay via alarm — doesn't block the DO
-    await this.ctx.storage.setAlarm(Date.now() + 1000);
+    await this.setAlarm(Date.now() + 1000);
   }
 
   /**
@@ -718,7 +727,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
 
     // Discord recommends first heartbeat at interval * jitter where jitter is [0, 1].
     const firstDelay = Math.floor(payload.d.heartbeat_interval * Math.random());
-    await this.ctx.storage.setAlarm(Date.now() + firstDelay);
+    await this.setAlarm(Date.now() + firstDelay);
   }
 
   private async handleDispatch(
@@ -808,7 +817,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
 
     // Discord requires 1-5s wait before re-identifying
     const delay = 1000 + Math.random() * 4000;
-    await this.ctx.storage.setAlarm(Date.now() + delay);
+    await this.setAlarm(Date.now() + delay);
   }
 
   // -- Identify / Resume ---------------------------------------------------
@@ -852,7 +861,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
         }
         this.upstream = null;
       }
-      await this.ctx.storage.setAlarm(state.identifyCooldownUntil);
+      await this.setAlarm(state.identifyCooldownUntil);
       return;
     }
 
@@ -874,7 +883,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
         }
         this.upstream = null;
       }
-      await this.ctx.storage.setAlarm(state.identifyCooldownUntil);
+      await this.setAlarm(state.identifyCooldownUntil);
       return;
     }
 
@@ -914,7 +923,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
 
   private async scheduleHeartbeat(state: GatewayState): Promise<void> {
     if (!state.heartbeatIntervalMs) return;
-    await this.ctx.storage.setAlarm(Date.now() + state.heartbeatIntervalMs);
+    await this.setAlarm(Date.now() + state.heartbeatIntervalMs);
   }
 
   // -- Event forwarding (Chat SDK protocol) --------------------------------

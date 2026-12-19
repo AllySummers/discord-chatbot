@@ -57,11 +57,8 @@ export interface GatewayCredentials {
   /** URL to forward Gateway events to (your Chat SDK webhook endpoint) */
   webhookUrl: string;
 
-  /**
-   * Optional secret used for webhook authentication.
-   * If omitted, botToken is used for backward compatibility.
-   */
-  webhookSecret?: string;
+  /** Independent secret used to authenticate the forwarding endpoint. */
+  webhookSecret: string;
 }
 
 /**
