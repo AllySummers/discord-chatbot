@@ -26,7 +26,7 @@ Choose a disposable Worker name that does not already exist. `mise run deploy --
 
 The Worker exposes `GET /health`, an authenticated Gateway bridge, and `POST /admin/gateway/start`, `/stop` and `/status` controls using a Bearer admin secret. The bridge uses its own secret. See the [Discord smoke-test checklist](docs/discord-smoke.md) for setup and controls. The adapter's built-in Node Gateway listener is disabled for Worker builds; the separate Gateway Durable Object handles the connection.
 
-Only explicitly allowed guild text channels are accepted. Threads are rejected, even when their parent is allowed. A direct mention may cause the Discord adapter to create a thread, but follow-ups in that thread are currently ignored. Reactions are ignored. Answers are limited to 1,800 characters and @ characters are neutralized to prevent mentions.
+Only explicitly allowed guild text channels are accepted, and the bot only replies to messages that @mention it. Replies are posted in the channel; no thread is created. Threads are rejected, even when their parent is allowed. Reactions are ignored. Answers are limited to 1,800 characters and @ characters are neutralized to prevent mentions.
 
 Each CMA session has a $0.25 cumulative budget, and a task times out after 15 minutes. CMA API use and long-lived Durable Objects can incur costs. Inputs sent to CMA remain in its session history; pending inputs are temporarily stored in the channel's Durable Object until submitted. There is no long-term memory store enabled. Use synthetic test data until you are comfortable with the service's retention and access controls.
 

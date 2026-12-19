@@ -28,7 +28,7 @@ const env = {
   DISCORD_BOT_TOKEN: "bot-token", DISCORD_APPLICATION_ID: "app",
   DISCORD_GUILD_ID: "guild", DISCORD_CHANNEL_IDS: "channel",
 } as Env;
-const event = { type: "GATEWAY_MESSAGE_CREATE", timestamp: 1, data: { id: "message", guild_id: "guild", channel_id: "channel", author: { id: "user" } } };
+const event = { type: "GATEWAY_MESSAGE_CREATE", timestamp: 1, data: { id: "message", guild_id: "guild", channel_id: "channel", author: { id: "user" }, mentions: [{ id: "app" }, { id: "other" }] } };
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); mocks.webhook.mockReset(); mocks.webhook.mockImplementation(async () => new Response(null, { status: 200 })); mocks.logger = undefined; });
 
@@ -42,7 +42,18 @@ describe("private ingress", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
     const request = mocks.webhook.mock.calls[0]?.[0] as Request;
     expect(request.headers.get("x-discord-gateway-token")).toBe("bot-token");
-    expect(await request.json()).toEqual(event);
+    expect(await request.json()).toEqual({ ...event, data: { ...event.data, mentions: [{ id: "other" }] } });
+  });
+
+  it("ignores messages that do not mention the bot", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ id: "channel", guild_id: "guild", type: 0 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const ingress = new IngressAgent({} as DurableObjectState, env);
+    ingress.onStart();
+    expect(await ingress.receive({ ...event, data: { ...event.data, mentions: [{ id: "other" }] } })).toBe(204);
+    expect(await ingress.receive({ ...event, data: { ...event.data, mentions: undefined } })).toBe(204);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.webhook).not.toHaveBeenCalled();
   });
 
   it("surfaces SDK errors even if the adapter returns success", async () => {

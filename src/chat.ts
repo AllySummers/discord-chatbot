@@ -36,11 +36,13 @@ export class IngressAgent extends Agent<Env> {
       adapters: { discord },
       state: createChatSdkState({ parent: this }),
     });
+    const mention = new RegExp(`<@!?${this.env.DISCORD_APPLICATION_ID}>`, "g");
     const reply = async (thread: Thread, message: Message) => {
       const raw = message.raw as { guild_id?: string; channel_id?: string };
-      if (!raw.guild_id || !raw.channel_id || !message.text.trim()) return;
+      const text = message.text.replace(mention, "").trim();
+      if (!raw.guild_id || !raw.channel_id || !text) return;
       const conversation = this.env.CONVERSATIONS.getByName(`${raw.guild_id}:${raw.channel_id}`);
-      await conversation.enqueue(message.id, thread.id, message.author.userId, message.text);
+      await conversation.enqueue(message.id, thread.id, message.author.userId, text);
     };
     this.chat.onNewMessage(reply);
     this.chat.onNewMention(reply);
@@ -58,7 +60,9 @@ export class IngressAgent extends Agent<Env> {
     if (envelope.type !== "GATEWAY_MESSAGE_CREATE") return 204;
     const allowed = this.env.DISCORD_CHANNEL_IDS.split(",").map((id) => id.trim()).filter(Boolean);
     if (!isAllowedMessage(envelope.data, this.env.DISCORD_GUILD_ID, allowed)) return 204;
-    const message = envelope.data as { channel_id: string };
+    const message = envelope.data as { channel_id: string; mentions?: { id?: unknown }[] };
+    const botId = this.env.DISCORD_APPLICATION_ID;
+    if (!Array.isArray(message.mentions) || !message.mentions.some((user) => user?.id === botId)) return 204;
     // Check Discord's authoritative metadata: a thread ID must not be accepted as a text channel.
     const channelResponse = await fetch(`https://discord.com/api/v10/channels/${encodeURIComponent(message.channel_id)}`, {
       headers: { Authorization: `Bot ${this.env.DISCORD_BOT_TOKEN}` },
@@ -69,7 +73,8 @@ export class IngressAgent extends Agent<Env> {
     const request = new Request("https://internal.invalid/discord", {
       method: "POST",
       headers: { "content-type": "application/json", "x-discord-gateway-token": this.env.DISCORD_BOT_TOKEN },
-      body: JSON.stringify(envelope),
+      // The adapter starts a Discord thread whenever the bot is in `mentions`; hide it so replies stay in the channel.
+      body: JSON.stringify({ ...envelope, data: { ...message, mentions: message.mentions.filter((user) => user?.id !== botId) } }),
     });
     const state = { failed: false };
     return this.errors.run(state, async () => {
