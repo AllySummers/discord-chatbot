@@ -12,9 +12,12 @@ const saveId = (key: string, value: string) => {
 
 export const agentTools: Anthropic.Beta.Agents.AgentCreateParams["tools"] = [{
     type: "agent_toolset_20260401",
-    default_config: { enabled: false },
+    default_config: { enabled: true },
     configs: [
       { name: "bash", enabled: true, permission_policy: { type: "always_allow" } },
+      { name: "edit", enabled: true, permission_policy: { type: "always_allow" } },
+      { name: "glob", enabled: true, permission_policy: { type: "always_allow" } },
+      { name: "grep", enabled: true, permission_policy: { type: "always_allow" } },
       { name: "read", enabled: true, permission_policy: { type: "always_allow" } },
       { name: "write", enabled: true, permission_policy: { type: "always_allow" } },
       { name: "web_search", enabled: true, permission_policy: { type: "always_allow" } },
