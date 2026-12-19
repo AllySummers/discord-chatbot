@@ -20,3 +20,11 @@ run = "./node_modules/.bin/cf build"
 
 [tasks.deploy-check]
 run = "./node_modules/.bin/cf deploy --dry-run"
+
+[tasks.deploy]
+run = '''
+test -n "${POC_WORKER_NAME:-}" || { echo "Set POC_WORKER_NAME to a new disposable Worker name" >&2; exit 1; }
+test -n "${DISCORD_APPLICATION_ID:-}" && test -n "${DISCORD_GUILD_ID:-}" && test -n "${DISCORD_CHANNEL_IDS:-}" && test -n "${PUBLIC_BASE_URL:-}" || { echo "Set the Discord IDs and PUBLIC_BASE_URL" >&2; exit 1; }
+test -f .env.deploy || { echo "Create the ignored .env.deploy secrets file" >&2; exit 1; }
+./node_modules/.bin/cf deploy --secrets-file .env.deploy
+'''
