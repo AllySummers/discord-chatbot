@@ -21,15 +21,15 @@ vi.mock('@anthropic-ai/sdk', () => ({
 
 import { Conversation } from '../src/conversation';
 
-const setup = (legacySession = false) => {
+const setup = (legacySession = false, signingKey?: string) => {
   const db = new DatabaseSync(':memory:');
   if (legacySession) {
     db.exec(
       'CREATE TABLE conversation (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL)',
     );
-    db.prepare(
-      'INSERT INTO conversation (id, session_id) VALUES (1, ?)',
-    ).run('legacy-session');
+    db.prepare('INSERT INTO conversation (id, session_id) VALUES (1, ?)').run(
+      'legacy-session',
+    );
   }
   const sql = {
     exec: (query: string, ...params: Array<string | number | null>) => {
@@ -37,12 +37,15 @@ const setup = (legacySession = false) => {
       return { toArray: () => rows, one: () => rows[0] };
     },
   };
-  const postReply = vi.fn(async () => { /* empty */ });
+  const postReply = vi.fn(async () => {
+    /* empty */
+  });
   const startTyping = vi
     .fn<(threadId: string) => Promise<void>>()
     .mockResolvedValue(undefined);
   const env = {
     ANTHROPIC_API_KEY: 'key',
+    ANTHROPIC_WEBHOOK_SIGNING_KEY: signingKey,
     CMA_AGENT_ID: 'agent',
     CMA_ENVIRONMENT_ID: 'env',
     CMA_MEMORY_STORE_ID: 'shared-store',
@@ -59,7 +62,12 @@ const setup = (legacySession = false) => {
       },
     },
   } as unknown as DurableObjectState;
-  return { conversation: new Conversation(ctx, env), db, postReply, startTyping };
+  return {
+    conversation: new Conversation(ctx, env),
+    db,
+    postReply,
+    startTyping,
+  };
 };
 
 afterEach(() => {
@@ -131,6 +139,7 @@ describe('durable CMA conversation', () => {
     mocks.list.mockImplementation(async function* pendingEvents() {
       yield { id: 'input', type: 'user.message' };
     });
+
     const { conversation, db, postReply, startTyping } = setup();
     startTyping.mockRejectedValueOnce(new Error('Discord unavailable'));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {
@@ -143,6 +152,56 @@ describe('durable CMA conversation', () => {
     await conversation.alarm();
     expect(startTyping.mock.calls).toEqual([['thread'], ['thread']]);
     expect(postReply).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('refreshes typing without polling and processes a matching webhook only once', async () => {
+    const { conversation, db, postReply, startTyping } = setup(false, 'key');
+    mocks.list.mockImplementation(async function* finishedEvents() {
+      yield {
+        id: 'idle',
+        type: 'session.status_idle',
+        stop_reason: { type: 'end_turn' },
+      };
+      yield {
+        id: 'answer',
+        type: 'agent.message',
+        content: [{ type: 'text', text: 'Done' }],
+      };
+      yield { id: 'input', type: 'user.message' };
+    });
+    await conversation.enqueue('one', 'thread', 'user', 'first');
+    await conversation.alarm();
+    await conversation.alarm();
+    await conversation.onSessionEvent('unrelated', false);
+    expect(startTyping).toHaveBeenCalledTimes(2);
+    expect(mocks.list).not.toHaveBeenCalled();
+    await conversation.onSessionEvent('session', false);
+    await conversation.onSessionEvent('session', false);
+    await conversation.alarm();
+    expect(mocks.list).toHaveBeenCalledOnce();
+    expect(postReply).toHaveBeenCalledExactlyOnceWith('thread', 'one', 'Done');
+    db.close();
+  });
+
+  it('checks for a reply once at the deadline without a webhook', async () => {
+    const { conversation, db, postReply } = setup(false, 'key');
+    mocks.list.mockImplementation(async function* pendingEvents() {
+      yield { id: 'input', type: 'user.message' };
+    });
+    await conversation.enqueue('one', 'thread', 'user', 'first');
+    await conversation.alarm();
+    db.prepare('UPDATE jobs SET started_at = ?').run(
+      Date.now() - 15 * 60 * 1000,
+    );
+    await conversation.alarm();
+    await conversation.alarm();
+    expect(mocks.list).toHaveBeenCalledOnce();
+    expect(postReply).toHaveBeenCalledExactlyOnceWith(
+      'thread',
+      'one',
+      expect.stringContaining("couldn't complete"),
+    );
     db.close();
   });
 
@@ -160,9 +219,8 @@ describe('durable CMA conversation', () => {
       first.db.prepare('SELECT session_id FROM conversation').get()?.session_id,
     ).toBe('session-one');
     expect(
-      first.db
-        .prepare('SELECT memory_store_id FROM conversation')
-        .get()?.memory_store_id,
+      first.db.prepare('SELECT memory_store_id FROM conversation').get()
+        ?.memory_store_id,
     ).toBe('shared-store');
     expect(
       second.db.prepare('SELECT session_id FROM conversation').get()
@@ -174,7 +232,9 @@ describe('durable CMA conversation', () => {
 
   it('does not resubmit an input after an ambiguous submission failure', async () => {
     mocks.send.mockRejectedValueOnce(new Error('network'));
-    vi.spyOn(console, 'error').mockImplementation(() => { /* empty */ });
+    vi.spyOn(console, 'error').mockImplementation(() => {
+      /* empty */
+    });
     const { conversation, db, postReply } = setup();
     await conversation.enqueue('one', 'thread', 'user', 'first');
     await conversation.alarm();
@@ -199,9 +259,8 @@ describe('durable CMA conversation', () => {
       db.prepare('SELECT session_id FROM conversation').get()?.session_id,
     ).toBe('memory-session');
     expect(
-      db
-        .prepare('SELECT memory_store_id FROM conversation')
-        .get()?.memory_store_id,
+      db.prepare('SELECT memory_store_id FROM conversation').get()
+        ?.memory_store_id,
     ).toBe('shared-store');
     db.close();
   });

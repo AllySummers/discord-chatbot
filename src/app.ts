@@ -1,9 +1,65 @@
+import Anthropic from '@anthropic-ai/sdk';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import type { Env } from './env';
 
 const app = new Hono<{ Bindings: Env }>();
 
 app.get('/health', (c) => c.json({ status: 'ok' }));
+
+app.post('/webhooks/anthropic', bodyLimit({ maxSize: 16_384 }), async (c) => {
+  const key = c.env.ANTHROPIC_WEBHOOK_SIGNING_KEY;
+  if (!key) {
+    return c.text('Not configured', 503);
+  }
+  const client = new Anthropic({ apiKey: c.env.ANTHROPIC_API_KEY });
+  const body = await c.req.text();
+  let event: Anthropic.Beta.Webhooks.BetaWebhookEvent;
+  try {
+    event = client.beta.webhooks.unwrap(body, { headers: c.req.header(), key });
+  } catch {
+    return c.text('Invalid webhook', 400);
+  }
+  if (event?.type !== 'event' || !event.data?.type) {
+    return c.text('Invalid webhook', 400);
+  }
+  const { data } = event;
+  switch (data.type) {
+    case 'session.status_idled':
+    case 'session.status_terminated':
+    case 'session.budget_reached':
+    case 'session.deleted':
+      break;
+    default:
+      return c.body(null, 204);
+  }
+  const sessionId = data.session_id ?? data.id;
+  if (typeof sessionId !== 'string' || !sessionId) {
+    return c.text('Invalid session', 400);
+  }
+  const channels = new Set(
+    c.env.DISCORD_CHANNEL_IDS.split(',')
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
+  try {
+    // The configured allowlist is small; each object checks its own session mapping.
+    const results = await Promise.all(
+      [...channels].map((id) =>
+        c.env.CONVERSATIONS.getByName(
+          `${c.env.DISCORD_GUILD_ID}:${id}`,
+        ).onSessionEvent(sessionId, data.type === 'session.deleted'),
+      ),
+    );
+    if (results.includes(false)) {
+      return c.text('Retry later', 503);
+    }
+  } catch {
+    console.error('cma: webhook dispatch failed');
+    return c.text('Unavailable', 503);
+  }
+  return c.body(null, 204);
+});
 
 const configuredSecret = (value: string | undefined): value is string =>
   typeof value === 'string' && value.length >= 32;

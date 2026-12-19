@@ -7,6 +7,7 @@ export interface Env {
   INGRESS: DurableObjectNamespace<IngressAgent>;
   CONVERSATIONS: DurableObjectNamespace<Conversation>;
   ANTHROPIC_API_KEY: string;
+  ANTHROPIC_WEBHOOK_SIGNING_KEY?: string;
   CMA_AGENT_ID: string;
   CMA_ENVIRONMENT_ID: string;
   CMA_MEMORY_STORE_ID: string;

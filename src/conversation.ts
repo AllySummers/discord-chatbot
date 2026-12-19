@@ -17,6 +17,7 @@ interface Job {
 }
 
 const POLL_MS = 5000;
+const TYPING_MS = 7000;
 const MAX_RUN_MS = 15 * 60 * 1000;
 const ERROR_REPLY =
   "Sorry, I couldn't complete that request. Please try again.";
@@ -95,13 +96,78 @@ export class Conversation extends DurableObject<Env> {
     } catch {
       console.error('cma: conversation processing failed');
     } finally {
-      this.busy = false;
-      if (
-        this.ctx.storage.sql.exec('SELECT 1 FROM jobs LIMIT 1').toArray().length
-      ) {
-        await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
+      try {
+        await this.scheduleNext();
+      } finally {
+        this.busy = false;
       }
     }
+  }
+
+  public async onSessionEvent(
+    sessionId: string,
+    deleted: boolean,
+  ): Promise<boolean> {
+    if (this.currentSession()?.session_id !== sessionId) {
+      return true;
+    }
+    if (this.busy) {
+      return false;
+    }
+    this.busy = true;
+    try {
+      const job = this.nextJob();
+      if (deleted) {
+        this.ctx.storage.sql.exec('DELETE FROM conversation');
+        if (job?.phase === 'waiting') {
+          this.saveReply(job.id, ERROR_REPLY);
+        }
+      } else if (job?.phase === 'waiting') {
+        await this.checkReply(job, sessionId);
+      }
+      return true;
+    } finally {
+      try {
+        if (this.nextJob()?.phase === 'reply') {
+          await this.ctx.storage.setAlarm(Date.now());
+        } else {
+          await this.scheduleNext();
+        }
+      } finally {
+        this.busy = false;
+      }
+    }
+  }
+
+  private nextJob(): Job | undefined {
+    const [job] = this.ctx.storage.sql
+      .exec<Job>('SELECT * FROM jobs ORDER BY rowid LIMIT 1')
+      .toArray();
+    return job;
+  }
+
+  private currentSession():
+    | { session_id: string; memory_store_id: string | null }
+    | undefined {
+    const [session] = this.ctx.storage.sql
+      .exec<{ session_id: string; memory_store_id: string | null }>(
+        'SELECT session_id, memory_store_id FROM conversation WHERE id = 1',
+      )
+      .toArray();
+    return session;
+  }
+
+  private async scheduleNext(): Promise<void> {
+    const job = this.nextJob();
+    if (!job) {
+      return;
+    }
+    const now = Date.now();
+    const when =
+      this.env.ANTHROPIC_WEBHOOK_SIGNING_KEY && job.phase === 'waiting'
+        ? Math.max(now, Math.min(now + TYPING_MS, job.started_at + MAX_RUN_MS))
+        : now + POLL_MS;
+    await this.ctx.storage.setAlarm(when);
   }
 
   private async showTyping(threadId: string): Promise<void> {
@@ -114,9 +180,7 @@ export class Conversation extends DurableObject<Env> {
 
   private processNext = async (): Promise<void> => {
     const { sql } = this.ctx.storage;
-    const [job] = sql
-      .exec<Job>('SELECT * FROM jobs ORDER BY rowid LIMIT 1')
-      .toArray();
+    const job = this.nextJob();
     if (!job) {
       return;
     }
@@ -163,11 +227,7 @@ export class Conversation extends DurableObject<Env> {
       return;
     }
 
-    const [currentSession] = sql
-      .exec<{ session_id: string; memory_store_id: string | null }>(
-        'SELECT session_id, memory_store_id FROM conversation WHERE id = 1',
-      )
-      .toArray();
+    const currentSession = this.currentSession();
     let sessionId: string | undefined = currentSession?.session_id;
     if (job.phase === 'queued') {
       await this.showTyping(job.thread_id);
@@ -208,19 +268,50 @@ export class Conversation extends DurableObject<Env> {
       return;
     }
 
-    if (
-      !sessionId ||
-      !job.event_id ||
-      Date.now() - job.started_at > MAX_RUN_MS
-    ) {
+    if (!sessionId || !job.event_id) {
       sql.exec('DELETE FROM conversation');
-      sql.exec(
-        "UPDATE jobs SET phase = 'reply', reply = ? WHERE id = ?",
-        ERROR_REPLY,
-        job.id,
-      );
+      this.saveReply(job.id, ERROR_REPLY);
       return;
     }
+    const expired = Date.now() >= job.started_at + MAX_RUN_MS;
+    if (expired || !this.env.ANTHROPIC_WEBHOOK_SIGNING_KEY) {
+      try {
+        if (await this.checkReply(job, sessionId)) {
+          return;
+        }
+      } catch (error) {
+        if (!expired) {
+          throw error;
+        }
+        console.error('cma: final reply check failed');
+      }
+    }
+    if (expired) {
+      sql.exec('DELETE FROM conversation');
+      this.saveReply(job.id, ERROR_REPLY);
+      return;
+    }
+    await this.showTyping(job.thread_id);
+  };
+
+  private async checkReply(job: Job, sessionId: string): Promise<boolean> {
+    try {
+      return await this.readReply(job, sessionId);
+    } catch (error) {
+      if (!(error instanceof Anthropic.NotFoundError)) {
+        throw error;
+      }
+      this.ctx.storage.sql.exec('DELETE FROM conversation');
+      this.saveReply(job.id, ERROR_REPLY);
+      return true;
+    }
+  }
+
+  private async readReply(job: Job, sessionId: string): Promise<boolean> {
+    const client = new Anthropic({
+      apiKey: this.env.ANTHROPIC_API_KEY,
+      maxRetries: 0,
+    });
     const events: Anthropic.Beta.Sessions.BetaManagedAgentsSessionEvent[] = [];
     for await (const event of client.beta.sessions.events.list(sessionId, {
       order: 'desc',
@@ -233,8 +324,7 @@ export class Conversation extends DurableObject<Env> {
     }
     const marker = events.findIndex((event) => event.id === job.event_id);
     if (marker === -1) {
-      await this.showTyping(job.thread_id);
-      return;
+      return false;
     }
     const turn = events.slice(0, marker).reverse();
     let finish = turn.length - 1;
@@ -246,10 +336,12 @@ export class Conversation extends DurableObject<Env> {
       finish -= 1;
     }
     if (finish < 0) {
-      await this.showTyping(job.thread_id);
-      return;
+      return false;
     }
     const final = turn[finish];
+    if (final.type === 'session.status_terminated') {
+      this.ctx.storage.sql.exec('DELETE FROM conversation');
+    }
     const text =
       final.type === 'session.status_idle' &&
       final.stop_reason.type === 'end_turn'
@@ -268,10 +360,15 @@ export class Conversation extends DurableObject<Env> {
     const reply = text
       ? text.replaceAll('@', '@\u200B').slice(0, 1800)
       : ERROR_REPLY;
-    sql.exec(
+    this.saveReply(job.id, reply);
+    return true;
+  }
+
+  private saveReply(jobId: string, reply: string): void {
+    this.ctx.storage.sql.exec(
       "UPDATE jobs SET phase = 'reply', reply = ? WHERE id = ?",
       reply,
-      job.id,
+      jobId,
     );
-  };
+  }
 }

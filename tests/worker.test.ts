@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import app from '../src/app';
 import type { Env } from '../src/env';
@@ -34,6 +35,46 @@ const makeEnv = () => {
 };
 
 describe('worker routes', () => {
+  it('dispatches signed Anthropic events but rejects a tampered body', async () => {
+    const { env } = makeEnv();
+    const rawKey = Buffer.alloc(32, 1);
+    const onSessionEvent = vi
+      .fn<(id: string, deleted: boolean) => Promise<boolean>>()
+      .mockResolvedValue(true);
+    const getByName = vi.fn(() => ({ onSessionEvent }));
+    Object.assign(env, {
+      ANTHROPIC_API_KEY: 'test-key',
+      ANTHROPIC_WEBHOOK_SIGNING_KEY: `whsec_${rawKey.toString('base64')}`,
+      CONVERSATIONS: { getByName },
+    });
+    const body = JSON.stringify({
+      type: 'event',
+      data: { type: 'session.deleted', session_id: 'session' },
+    });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac('sha256', rawKey)
+      .update(`event.${timestamp}.${body}`)
+      .digest('base64');
+    const headers = {
+      'webhook-id': 'event',
+      'webhook-timestamp': timestamp,
+      'webhook-signature': `v1,${signature}`,
+    };
+    const request = (payload: string) =>
+      app.request(
+        '/webhooks/anthropic',
+        { method: 'POST', headers, body: payload },
+        env,
+      );
+    expect(
+      (await request(body.replace('deleted', 'status_idled'))).status,
+    ).toBe(400);
+    expect(getByName).not.toHaveBeenCalled();
+    expect((await request(body)).status).toBe(204);
+    expect(getByName).toHaveBeenCalledExactlyOnceWith('guild:channel');
+    expect(onSessionEvent).toHaveBeenCalledExactlyOnceWith('session', true);
+  });
+
   it('exposes health and no generic gateway controls', async () => {
     const health = await app.request('/health');
     expect(health.status).toBe(200);

@@ -1,6 +1,6 @@
 # Discord + Claude Managed Agents PoC
 
-A Discord bot on Cloudflare Workers forwards permitted messages to a Claude Managed Agents session and posts the reply. Each allowed text channel gets its own persistent session; queued messages within a channel are processed in order. Pending tasks use Durable Object alarms to poll CMA, so a reply does not depend on the original HTTP request staying open.
+A Discord bot on Cloudflare Workers forwards permitted messages to a Claude Managed Agents session and posts the reply. Each allowed text channel gets its own persistent session; queued messages within a channel are processed in order. A signed Anthropic webhook wakes pending tasks without keeping the original HTTP request open.
 
 Install the pinned tools with mise, then run:
 
@@ -23,6 +23,10 @@ The tracked [agent prompt](prompts/agent.md) is synced by the provisioning task.
 ## Deployment and operation
 
 Choose a disposable Worker name that does not already exist. `mise run deploy --dry-run` validates the configuration without uploading. After approval, deploy with `mise run deploy`; the task supplies `.env.deploy` to `cf`. Deployment can create resources and replace an existing Worker's active traffic, so verify the account and name first.
+
+For webhook delivery, register `/webhooks/anthropic` on `PUBLIC_BASE_URL` in the Claude Console workspace used by the bot. Subscribe to `session.status_idled`, `session.status_terminated`, `session.budget_reached`, and `session.deleted`. Save the signing secret as `ANTHROPIC_WEBHOOK_SIGNING_KEY` in the ignored `.env.deploy` file. Enable the endpoint after deploying the handler. Redeploying to the same URL does not require a new key.
+
+With the signing key configured, the bot fetches Claude's reply when a webhook arrives. The Durable Object alarm refreshes Discord typing and checks Claude once at the 15-minute deadline if the reply is still pending. Without a key, the bot polls Claude while waiting, which also supports local development without a public endpoint.
 
 The Worker exposes `GET /health`, an authenticated Gateway bridge, and `POST /admin/gateway/start`, `/stop` and `/status` controls using a Bearer admin secret. The bridge uses its own secret. See the [Discord smoke-test checklist](docs/discord-smoke.md) for setup and controls. The adapter's built-in Node Gateway listener is disabled for Worker builds; the separate Gateway Durable Object handles the connection.
 
