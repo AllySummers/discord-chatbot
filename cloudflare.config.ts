@@ -23,6 +23,7 @@ export default defineConfig({
       ANTHROPIC_API_KEY: bindings.secret(),
       CMA_AGENT_ID: bindings.text(process.env.CMA_AGENT_ID ?? ''),
       CMA_ENVIRONMENT_ID: bindings.text(process.env.CMA_ENVIRONMENT_ID ?? ''),
+      CMA_MEMORY_STORE_ID: bindings.text(process.env.CMA_MEMORY_STORE_ID ?? ''),
       INGRESS: bindings.durableObject({
         worker: workerName,
         exportName: 'IngressAgent',

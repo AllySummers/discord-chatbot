@@ -9,6 +9,7 @@ export interface Env {
   ANTHROPIC_API_KEY: string;
   CMA_AGENT_ID: string;
   CMA_ENVIRONMENT_ID: string;
+  CMA_MEMORY_STORE_ID: string;
   DISCORD_BOT_TOKEN: string;
   GATEWAY_BRIDGE_SECRET: string;
   GATEWAY_ADMIN_SECRET: string;

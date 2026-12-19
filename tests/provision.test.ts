@@ -7,6 +7,7 @@ const environment = {
   id: 'env',
   config: { type: 'cloud', networking: { type: 'unrestricted' } },
 };
+const memoryStore = { id: 'memory-store' };
 const agent = {
   id: 'agent',
   system: 'prompt',
@@ -39,23 +40,30 @@ const setup = () => {
     retrieve: vi.fn(async () => agent),
     update: vi.fn(),
   };
+  const memoryStores = {
+    create: vi.fn(async () => memoryStore),
+    retrieve: vi.fn(async () => memoryStore),
+  };
   return {
     environments,
     agents,
-    client: { beta: { environments, agents } } as unknown as Anthropic,
+    memoryStores,
+    client: { beta: { environments, agents, memoryStores } } as unknown as Anthropic,
   };
 };
 
 describe('managed agent provisioning', () => {
   it('creates internet-enabled resources once and reuses their saved IDs', async () => {
-    const { client, environments, agents } = setup();
+    const { client, environments, agents, memoryStores } = setup();
     const save = vi.fn();
     await expect(provision(client, options, save)).resolves.toEqual({
       agentId: 'agent',
       environmentId: 'env',
+      memoryStoreId: 'memory-store',
     });
     expect(save.mock.calls).toEqual([
       ['CMA_ENVIRONMENT_ID', 'env'],
+      ['CMA_MEMORY_STORE_ID', 'memory-store'],
       ['CMA_AGENT_ID', 'agent'],
     ]);
     expect(environments.create).toHaveBeenCalledWith(
@@ -75,15 +83,28 @@ describe('managed agent provisioning', () => {
         ],
       }),
     );
+    expect(memoryStores.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'test shared memory',
+        betas: ['agent-memory-2026-07-22'],
+      }),
+    );
     await provision(
       client,
-      { ...options, agentId: 'agent', environmentId: 'env' },
+      {
+        ...options,
+        agentId: 'agent',
+        environmentId: 'env',
+        memoryStoreId: 'memory-store',
+      },
       save,
     );
     expect(environments.create).toHaveBeenCalledOnce();
     expect(environments.update).not.toHaveBeenCalled();
     expect(agents.create).toHaveBeenCalledOnce();
     expect(agents.update).not.toHaveBeenCalled();
+    expect(memoryStores.create).toHaveBeenCalledOnce();
+    expect(memoryStores.retrieve).toHaveBeenCalledWith('memory-store');
   });
 
   it('updates an existing limited environment to unrestricted networking', async () => {
@@ -94,7 +115,12 @@ describe('managed agent provisioning', () => {
     });
     await provision(
       client,
-      { ...options, agentId: 'agent', environmentId: 'env' },
+      {
+        ...options,
+        agentId: 'agent',
+        environmentId: 'env',
+        memoryStoreId: 'memory-store',
+      },
       vi.fn(),
     );
     expect(environments.update).toHaveBeenCalledWith(

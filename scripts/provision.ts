@@ -70,6 +70,7 @@ export const provision = async (
   options: {
     agentId?: string;
     environmentId?: string;
+    memoryStoreId?: string;
     model: string;
     prompt: string;
     name: string;
@@ -101,6 +102,19 @@ export const provision = async (
     });
     environmentId = environment.id;
     save('CMA_ENVIRONMENT_ID', environmentId);
+  }
+  let {memoryStoreId} = options;
+  if (memoryStoreId) {
+    await client.beta.memoryStores.retrieve(memoryStoreId);
+  } else {
+    const memoryStore = await client.beta.memoryStores.create({
+      name: `${options.name} shared memory`,
+      description:
+        'Explicitly requested, non-sensitive notes shared by users of this Discord guild.',
+      betas: ['agent-memory-2026-07-22'],
+    });
+    memoryStoreId = memoryStore.id;
+    save('CMA_MEMORY_STORE_ID', memoryStoreId);
   }
   let {agentId} = options;
   if (agentId) {
@@ -148,7 +162,7 @@ export const provision = async (
     agentId = agent.id;
     save('CMA_AGENT_ID', agentId);
   }
-  return { agentId, environmentId };
+  return { agentId, environmentId, memoryStoreId };
 };
 
 const main = async () => {
@@ -163,6 +177,7 @@ const main = async () => {
     {
       agentId: process.env.CMA_AGENT_ID || undefined,
       environmentId: process.env.CMA_ENVIRONMENT_ID || undefined,
+      memoryStoreId: process.env.CMA_MEMORY_STORE_ID || undefined,
       model: process.env.ANTHROPIC_MODEL,
       prompt: readFileSync('prompts/agent.md', 'utf8'),
       name: process.env.POC_WORKER_NAME,
@@ -170,7 +185,7 @@ const main = async () => {
     saveId,
   );
   console.log(
-    `Managed agent and environment ready: ${result.agentId}, ${result.environmentId}`,
+    `Managed agent, environment, and shared memory store ready: ${result.agentId}, ${result.environmentId}, ${result.memoryStoreId}`,
   );
 };
 

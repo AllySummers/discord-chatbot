@@ -11,6 +11,7 @@ const setup = () => {
   const cma = createCmaClient(client, {
     agentId: 'agent',
     environmentId: 'environment',
+    memoryStoreId: 'shared-store',
     maxCostCents: 25,
   });
   return { cma, create, send };
@@ -24,6 +25,13 @@ describe('managed-agent API boundary', () => {
       expect.objectContaining({
         agent: 'agent',
         environment_id: 'environment',
+        resources: [
+          expect.objectContaining({
+            type: 'memory_store',
+            memory_store_id: 'shared-store',
+            access: 'read_write',
+          }),
+        ],
         budget: {
           type: 'limit',
           max_list_cost: { amount: '25', currency: 'USD' },
@@ -55,7 +63,16 @@ describe('managed-agent API boundary', () => {
       createCmaClient({} as Anthropic, {
         agentId: 'agent',
         environmentId: 'env',
+        memoryStoreId: 'shared-store',
         maxCostCents: 0,
+      }),
+    ).toThrow();
+    expect(() =>
+      createCmaClient({} as Anthropic, {
+        agentId: 'agent',
+        environmentId: 'env',
+        memoryStoreId: '',
+        maxCostCents: 25,
       }),
     ).toThrow();
     await expect(cma.sendMessage('session', '', 'hello')).rejects.toThrow();

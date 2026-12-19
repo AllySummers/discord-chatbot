@@ -20,8 +20,16 @@ vi.mock(import('@anthropic-ai/sdk'), () => ({
 
 import { Conversation } from '../src/conversation';
 
-const setup = () => {
+const setup = (legacySession = false) => {
   const db = new DatabaseSync(':memory:');
+  if (legacySession) {
+    db.exec(
+      'CREATE TABLE conversation (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL)',
+    );
+    db.prepare(
+      'INSERT INTO conversation (id, session_id) VALUES (1, ?)',
+    ).run('legacy-session');
+  }
   const sql = {
     exec: (query: string, ...params: Array<string | number | null>) => {
       const rows = db.prepare(query).all(...params);
@@ -33,6 +41,7 @@ const setup = () => {
     ANTHROPIC_API_KEY: 'key',
     CMA_AGENT_ID: 'agent',
     CMA_ENVIRONMENT_ID: 'env',
+    CMA_MEMORY_STORE_ID: 'shared-store',
     INGRESS: { getByName: () => ({ postReply }) },
   } as unknown as Env;
   let alarm: number | null = null;
@@ -112,6 +121,11 @@ describe('durable CMA conversation', () => {
       first.db.prepare('SELECT session_id FROM conversation').get()?.session_id,
     ).toBe('session-one');
     expect(
+      first.db
+        .prepare('SELECT memory_store_id FROM conversation')
+        .get()?.memory_store_id,
+    ).toBe('shared-store');
+    expect(
       second.db.prepare('SELECT session_id FROM conversation').get()
         ?.session_id,
     ).toBe('session-two');
@@ -132,6 +146,23 @@ describe('durable CMA conversation', () => {
       'thread',
       expect.stringContaining("couldn't complete"),
     );
+    db.close();
+  });
+
+  it('replaces sessions that predate the attached memory store', async () => {
+    const { conversation, db } = setup(true);
+    mocks.create.mockResolvedValueOnce({ id: 'memory-session' });
+    await conversation.enqueue('new', 'thread', 'user', 'first');
+    await conversation.alarm();
+    expect(mocks.create).toHaveBeenCalledOnce();
+    expect(
+      db.prepare('SELECT session_id FROM conversation').get()?.session_id,
+    ).toBe('memory-session');
+    expect(
+      db
+        .prepare('SELECT memory_store_id FROM conversation')
+        .get()?.memory_store_id,
+    ).toBe('shared-store');
     db.close();
   });
 });

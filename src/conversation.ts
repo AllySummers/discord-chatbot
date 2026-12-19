@@ -4,6 +4,7 @@ import { createCmaClient } from './cma';
 import type { Env } from './env';
 
 interface Job {
+  [key: string]: string | number | null;
   id: string;
   thread_id: string;
   user_id: string;
@@ -36,8 +37,16 @@ export class Conversation extends DurableObject<Env> {
         started_at INTEGER NOT NULL, reply TEXT, attempts INTEGER NOT NULL DEFAULT 0
       )`);
       ctx.storage.sql.exec(
-        'CREATE TABLE IF NOT EXISTS conversation (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS conversation (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, memory_store_id TEXT)',
       );
+      const columns = ctx.storage.sql
+        .exec<{ name: string }>('PRAGMA table_info(conversation)')
+        .toArray();
+      if (!columns.some((column) => column.name === 'memory_store_id')) {
+        ctx.storage.sql.exec(
+          'ALTER TABLE conversation ADD COLUMN memory_store_id TEXT',
+        );
+      }
     });
   }
 
@@ -110,6 +119,7 @@ export class Conversation extends DurableObject<Env> {
     const cma = createCmaClient(client, {
       agentId: this.env.CMA_AGENT_ID,
       environmentId: this.env.CMA_ENVIRONMENT_ID,
+      memoryStoreId: this.env.CMA_MEMORY_STORE_ID,
       maxCostCents: 25,
     });
 
@@ -144,19 +154,28 @@ export class Conversation extends DurableObject<Env> {
       return;
     }
 
-    let sessionId = sql
-      .exec<{ session_id: string }>(
-        'SELECT session_id FROM conversation WHERE id = 1',
+    const currentSession = sql
+      .exec<{ session_id: string; memory_store_id: string | null }>(
+        'SELECT session_id, memory_store_id FROM conversation WHERE id = 1',
       )
-      .toArray()[0]?.session_id;
+      .toArray()[0];
+    let sessionId: string | undefined = currentSession?.session_id;
     if (job.phase === 'queued') {
+      if (
+        sessionId &&
+        currentSession?.memory_store_id !== this.env.CMA_MEMORY_STORE_ID
+      ) {
+        sql.exec('DELETE FROM conversation');
+        sessionId = undefined;
+      }
       if (!sessionId) {
         sql.exec("UPDATE jobs SET phase = 'creating' WHERE id = ?", job.id);
         const session = await cma.createSession();
         sessionId = session.id;
         sql.exec(
-          'INSERT OR REPLACE INTO conversation (id, session_id) VALUES (1, ?)',
+          'INSERT OR REPLACE INTO conversation (id, session_id, memory_store_id) VALUES (1, ?, ?)',
           sessionId,
+          this.env.CMA_MEMORY_STORE_ID,
         );
       }
       sql.exec(
@@ -206,7 +225,7 @@ export class Conversation extends DurableObject<Env> {
     if (marker === -1) {
       return;
     }
-    const turn = events.slice(0, marker).toReversed();
+    const turn = events.slice(0, marker).reverse();
     let finish = turn.length - 1;
     while (
       finish >= 0 &&
