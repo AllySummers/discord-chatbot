@@ -1,7 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DiscordAPIError } from '@discordkit/client';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { discord, DiscordAPIError } from '@discordkit/client';
 import { runDiscordTool } from '../src/discord-tools';
-import { Discord } from '../src/discordkit-rest';
 
 const guild = '100000000000000001';
 const origin = '100000000000000002';
@@ -17,28 +16,34 @@ const metadata = {
   topic: 'Read the pins',
   permission_overwrites: [],
 };
-const roles = [{ id: guild, permissions: '66560' }];
 const entry = {
   id: message,
   author: { username: 'helper' },
   content: 'See the FAQ',
   timestamp: '2026-01-01T00:00:00Z',
 };
-const run = (name: string, args: object) =>
+const run = (
+  name: string,
+  args: object,
+  callId: string | undefined = 'test-call',
+) =>
   runDiscordTool(
     {
-      discord: new Discord('token'),
       guildId: guild,
       currentChannel: origin,
       triggeringMessage: trigger,
       botId: origin,
-      callId: 'test-call',
+      callId,
     },
     name,
     args,
   );
 
 describe('Discord tools', () => {
+  beforeAll(() => {
+    discord.setToken('Bot token');
+    discord.maxRetries = 0;
+  });
   afterEach(() => vi.unstubAllGlobals());
 
   it('does not follow redirects with bot credentials', async () => {
@@ -81,6 +86,22 @@ describe('Discord tools', () => {
       run('discord_send_message', { content: 'Hi', channel: target }),
     ).rejects.toThrow('Unrecognized key');
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('uses the same nonce for repeated calls and different nonces for different calls', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => Response.json({ id: message }));
+    vi.stubGlobal('fetch', fetchMock);
+    await run('discord_send_message', { content: 'Hi' }, 'first-call');
+    await run('discord_send_message', { content: 'Hi' }, 'first-call');
+    await run('discord_send_message', { content: 'Hi' }, 'second-call');
+    const bodies = fetchMock.mock.calls.map(([, options]) =>
+      JSON.parse(String(options?.body)),
+    );
+    expect(bodies[0].nonce).toBe('337036258efece6be1fd424a');
+    expect(bodies[1].nonce).toBe(bodies[0].nonce);
+    expect(bodies[2].nonce).toBe('5ad9d7c3c9fd6d0964c69bfe');
   });
 
   it.each([
@@ -156,12 +177,11 @@ describe('Discord tools', () => {
       response: { items: [{ message: entry }], has_more: false },
     },
   ])(
-    'reads $name in another public channel',
+    'reads $name in another channel',
     async ({ name, args, path, response }) => {
       const fetchMock = vi
         .fn<typeof fetch>()
         .mockResolvedValueOnce(Response.json(metadata))
-        .mockResolvedValueOnce(Response.json(roles))
         .mockResolvedValueOnce(Response.json(response));
       vi.stubGlobal('fetch', fetchMock);
       expect(JSON.stringify(await run(name, args))).toContain(
@@ -174,13 +194,22 @@ describe('Discord tools', () => {
     },
   );
 
-  it('returns only the useful public channel metadata', async () => {
+  it('rejects a message link that conflicts with the requested channel', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      run('discord_get_message', {
+        channel: origin,
+        message: `${channelUrl}/${message}`,
+      }),
+    ).rejects.toThrow('The message link does not match the requested channel');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('returns only the useful channel metadata', async () => {
     vi.stubGlobal(
       'fetch',
-      vi
-        .fn<typeof fetch>()
-        .mockResolvedValueOnce(Response.json(metadata))
-        .mockResolvedValueOnce(Response.json(roles)),
+      vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(metadata)),
     );
     await expect(
       run('discord_get_channel', { channel: target }),
@@ -188,38 +217,60 @@ describe('Discord tools', () => {
       id: target,
       name: 'help',
       topic: 'Read the pins',
-      url: channelUrl,
     });
   });
 
-  it('rejects a returned channel from another guild before requesting its history', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ ...metadata, guild_id: target }));
-    vi.stubGlobal('fetch', fetchMock);
-    await expect(
-      run('discord_recent_messages', { channel: target }),
-    ).rejects.toThrow('in this server');
-    expect(fetchMock).toHaveBeenCalledOnce();
-  });
-
-  it('does not read channels with restricted everyone or member access', async () => {
+  it('reads a restricted channel in another server and links to its actual server', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
         Response.json({
           ...metadata,
+          guild_id: origin,
+          nsfw: true,
           permission_overwrites: [
-            { id: '100000000000000006', type: 0, allow: '0', deny: '1024' },
+            { id: origin, type: 0, allow: '0', deny: '1024' },
           ],
         }),
       )
-      .mockResolvedValueOnce(Response.json(roles));
+      .mockResolvedValueOnce(Response.json([entry]));
     vi.stubGlobal('fetch', fetchMock);
     await expect(
       run('discord_recent_messages', { channel: target }),
-    ).rejects.toThrow('not readable by everyone');
+    ).resolves.toEqual([
+      expect.objectContaining({
+        url: `https://discord.com/channels/${origin}/${target}/${message}`,
+      }),
+    ]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads message links from another server', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ...metadata, guild_id: origin }))
+      .mockResolvedValueOnce(Response.json(entry));
+    vi.stubGlobal('fetch', fetchMock);
+    const url = `https://discord.com/channels/${origin}/${target}/${message}`;
+    await expect(run('discord_get_message', { message: url })).resolves.toEqual(
+      expect.objectContaining({ url }),
+    );
+  });
+
+  it('lets Discord reject access to a channel', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json(
+          { message: 'Missing Access', code: 50_001 },
+          { status: 403 },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      run('discord_recent_messages', { channel: target }),
+    ).rejects.toBeInstanceOf(DiscordAPIError);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it.each([

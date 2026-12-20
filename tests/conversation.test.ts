@@ -171,44 +171,15 @@ describe('Discord conversation queue', () => {
     db.close();
   });
 
-  it('accepts only verified guild text channels from the gateway', async () => {
+  it('accepts gateway messages in configured channels without checking public permissions', async () => {
     const { conversation, db } = setup();
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        Response.json({ id: channel, guild_id: guild, type: 11 }),
-      )
-      .mockResolvedValueOnce(
-        Response.json({
-          id: channel,
-          guild_id: guild,
-          type: 0,
-          permission_overwrites: [
-            { id: guild, type: 0, allow: '0', deny: '1024' },
-          ],
-        }),
-      )
-      .mockResolvedValueOnce(
-        Response.json([{ id: guild, permissions: '66560' }]),
-      )
-      .mockResolvedValueOnce(
-        Response.json({
-          id: channel,
-          guild_id: guild,
-          type: 0,
-          permission_overwrites: [],
-        }),
-      )
-      .mockResolvedValueOnce(
-        Response.json([{ id: guild, permissions: '66560' }]),
-      );
+    const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchMock);
-    await conversation.receiveGatewayMessage(incoming('thread'));
-    expect(db.prepare('SELECT id FROM jobs').all()).toEqual([]);
     await conversation.receiveGatewayMessage(incoming('private'));
-    expect(db.prepare('SELECT id FROM jobs').all()).toEqual([]);
-    await conversation.receiveGatewayMessage(incoming('valid'));
-    expect(db.prepare('SELECT id FROM jobs').all()).toEqual([{ id: 'valid' }]);
+    expect(db.prepare('SELECT id FROM jobs').all()).toEqual([
+      { id: 'private' },
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
     db.close();
   });
 

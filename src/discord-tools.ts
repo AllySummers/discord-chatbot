@@ -5,6 +5,7 @@ import {
   deleteMessage,
   deleteOwnReaction,
   editMessage,
+  getChannel,
   getChannelMessage,
   getChannelMessages,
   getChannelPins,
@@ -12,7 +13,7 @@ import {
 } from '@discordkit/client';
 import * as z from 'zod';
 // oxlint-disable-next-line import/extensions -- native Node runs provisioning directly
-import { DiscordToolError, type Discord } from './discordkit-rest.ts';
+import { DiscordToolError } from './discordkit-rest.ts';
 
 const snowflake = /^\d{17,20}$/;
 const discordLink =
@@ -28,7 +29,7 @@ const channel = z
     },
   )
   .describe(
-    'Public text channel ID, mention, or Discord link. Omit for the current channel.',
+    'Channel ID, mention, or Discord link. Omit for the current channel.',
   )
   .optional();
 const limit = z.int().min(1).max(20).default(10);
@@ -54,7 +55,6 @@ const emoji = z
   );
 
 interface ToolContext {
-  discord: Discord;
   guildId: string;
   currentChannel: string;
   triggeringMessage: string;
@@ -64,6 +64,10 @@ interface ToolContext {
 
 const messageIdSchema = z.string().regex(snowflake);
 const content = z.string().trim().min(1).max(1800);
+const reactionSchema = z.strictObject({
+  emoji,
+  target_message: messageIdSchema.optional(),
+});
 const mentionsDisabled = { parse: [], repliedUser: false };
 
 // Keep each tool's input and handler together so dispatch never depends on the
@@ -89,22 +93,15 @@ const resolveChannel = async (
   channelInput?: string,
   message?: string,
 ) => {
-  const linkedChannel = (value: string) => {
-    const link = discordLink.exec(value);
-    if (link && link[1] !== context.guildId) {
-      throw new DiscordToolError('Discord links must belong to this server.');
-    }
-    return link;
-  };
   let channelId =
     channelInput === undefined
       ? context.currentChannel
-      : (linkedChannel(channelInput)?.at(2) ??
+      : (discordLink.exec(channelInput)?.at(2) ??
         channelMention.exec(channelInput)?.at(1) ??
         channelInput);
   let messageId = message;
   if (message !== undefined) {
-    const link = linkedChannel(message);
+    const link = discordLink.exec(message);
     const channelFromLink = link?.at(2);
     if (channelFromLink) {
       if (channelInput !== undefined && channelId !== channelFromLink) {
@@ -116,20 +113,32 @@ const resolveChannel = async (
     }
     messageId = link?.at(3) ?? message;
   }
-  const metadata = await context.discord.publicChannel(
-    context.guildId,
-    channelId,
-  );
-  const url = `https://discord.com/channels/${context.guildId}/${channelId}`;
-  const summarize = (entry: Message) => ({
-    id: entry.id,
-    author: entry.author.globalName ?? entry.author.username,
-    text: entry.content.slice(0, 1800),
-    timestamp: entry.timestamp,
-    url: `${url}/${entry.id}`,
-  });
-  return { channelId, messageId, metadata, url, summarize };
+  const metadata = await getChannel({ channel: channelId });
+  const guildId = 'guildId' in metadata ? (metadata.guildId ?? '@me') : '@me';
+  return { channelId, messageId, metadata, guildId };
 };
+
+const summarizeMessage = (
+  entry: Message,
+  guildId: string,
+  channelId: string,
+) => ({
+  id: entry.id,
+  author: entry.author.globalName ?? entry.author.username,
+  text: entry.content.slice(0, 1800),
+  timestamp: entry.timestamp,
+  url: `https://discord.com/channels/${guildId}/${channelId}/${entry.id}`,
+});
+
+const nonceForCall = async (callId: string) =>
+  Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(callId)),
+    ),
+  )
+    .slice(0, 12)
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
 
 const checkOwnedMessage = async (context: ToolContext, message: string) => {
   const request = { channel: context.currentChannel, message };
@@ -154,17 +163,7 @@ const tools = {
     write: true,
     execute: async (context, args) => {
       const nonce = context.callId
-        ? Array.from(
-            new Uint8Array(
-              await crypto.subtle.digest(
-                'SHA-256',
-                new TextEncoder().encode(context.callId),
-              ),
-            ),
-          )
-            .slice(0, 12)
-            .map((byte) => byte.toString(16).padStart(2, '0'))
-            .join('')
+        ? await nonceForCall(context.callId)
         : undefined;
       const sent = await createMessage({
         channel: context.currentChannel,
@@ -226,11 +225,13 @@ const tools = {
         args.channel,
         args.message,
       );
-      return resolved.summarize(
+      return summarizeMessage(
         await getChannelMessage({
           channel: resolved.channelId,
           message: resolved.messageId ?? args.message,
         }),
+        resolved.guildId,
+        resolved.channelId,
       );
     },
   }),
@@ -249,12 +250,14 @@ const tools = {
             : {}),
         },
       });
-      return messages.map((message) => resolved.summarize(message));
+      return messages.map((message) =>
+        summarizeMessage(message, resolved.guildId, resolved.channelId),
+      );
     },
   }),
   discord_get_channel: tool({
     description:
-      'Read the name, topic, and link of a text channel the bot can access.',
+      'Read the name and topic of a text channel the bot can access.',
     schema: z.strictObject({ channel }),
     execute: async (context, args) => {
       const resolved = await resolveChannel(context, args.channel);
@@ -262,7 +265,6 @@ const tools = {
         id: resolved.channelId,
         name: resolved.metadata.name,
         topic: resolved.metadata.topic ?? null,
-        url: resolved.url,
       };
     },
   }),
@@ -281,7 +283,9 @@ const tools = {
         hasMore: boolean;
       };
       return {
-        messages: pins.items.map(({ message }) => resolved.summarize(message)),
+        messages: pins.items.map(({ message }) =>
+          summarizeMessage(message, resolved.guildId, resolved.channelId),
+        ),
         has_more: pins.hasMore,
       };
     },
@@ -289,10 +293,7 @@ const tools = {
   discord_add_reaction: tool({
     description:
       'Add the bot’s reaction to the triggering message or a specified message in the current channel.',
-    schema: z.strictObject({
-      emoji,
-      target_message: messageIdSchema.optional(),
-    }),
+    schema: reactionSchema,
     write: true,
     execute: async (context, args) => {
       const target = args.target_message ?? context.triggeringMessage;
@@ -307,10 +308,7 @@ const tools = {
   discord_remove_reaction: tool({
     description:
       'Remove the bot’s own reaction from a message in the current channel.',
-    schema: z.strictObject({
-      emoji,
-      target_message: messageIdSchema.optional(),
-    }),
+    schema: reactionSchema,
     write: true,
     execute: async (context, args) => {
       const target = args.target_message ?? context.triggeringMessage;

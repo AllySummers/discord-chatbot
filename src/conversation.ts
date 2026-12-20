@@ -95,14 +95,6 @@ export class Conversation extends DurableObject<Env> {
     ) {
       return;
     }
-    try {
-      await this.discord.publicChannel(message.guildId, message.channelId);
-    } catch (error) {
-      if (error instanceof DiscordToolError) {
-        return;
-      }
-      throw error;
-    }
     await this.accept(message);
   }
 
@@ -594,7 +586,6 @@ export class Conversation extends DurableObject<Env> {
                 // oxlint-disable-next-line eslint/no-await-in-loop -- tool calls must remain ordered
                 const value = await runDiscordTool(
                   {
-                    discord: this.discord,
                     guildId: this.env.DISCORD_GUILD_ID,
                     botId: this.env.DISCORD_APPLICATION_ID,
                     currentChannel: job.channel_id,
