@@ -164,6 +164,33 @@ describe('Discord tools', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it('sends an inline reply to the triggering thread', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ id: message }));
+    vi.stubGlobal('fetch', fetchMock);
+    await runDiscordTool(
+      {
+        guildId: guild,
+        currentChannel: target,
+        triggeringMessage: trigger,
+        botId: origin,
+        callId: 'thread-reply',
+      },
+      'discord_send_message',
+      { content: 'Hello in the thread', reply_to: trigger },
+    );
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      `https://discord.com/api/v10/channels/${target}/messages`,
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(
+      expect.objectContaining({
+        message_reference: { message_id: trigger, fail_if_not_exists: true },
+      }),
+    );
+  });
+
   it('uses the same nonce for repeated calls and different nonces for different calls', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()

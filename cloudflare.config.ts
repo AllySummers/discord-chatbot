@@ -31,6 +31,10 @@ export default defineConfig({
         worker: workerName,
         exportName: 'Conversation',
       }),
+      SESSION_ROUTES: bindings.durableObject({
+        worker: workerName,
+        exportName: 'IngressAgent',
+      }),
       ANTHROPIC_API_KEY: bindings.secret(),
       ANTHROPIC_WEBHOOK_SIGNING_KEY: bindings.secret(),
       CMA_AGENT_ID: bindings.text(process.env.CMA_AGENT_ID ?? ''),
@@ -42,7 +46,6 @@ export default defineConfig({
         process.env.DISCORD_APPLICATION_ID ?? '',
       ),
       DISCORD_GUILD_ID: bindings.text(process.env.DISCORD_GUILD_ID ?? ''),
-      DISCORD_CHANNEL_IDS: bindings.text(process.env.DISCORD_CHANNEL_IDS ?? ''),
       DISCORD_AMBIENT_CHANNEL_IDS: bindings.text(
         process.env.DISCORD_AMBIENT_CHANNEL_IDS ?? '',
       ),

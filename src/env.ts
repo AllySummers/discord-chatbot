@@ -1,9 +1,11 @@
 import type { Conversation } from './conversation';
 import type { DiscordkitGateway } from './discordkit-gateway';
+import type { IngressAgent } from './index';
 
 export interface Env {
   DISCORD_GATEWAY: DurableObjectNamespace<DiscordkitGateway>;
   CONVERSATIONS: DurableObjectNamespace<Conversation>;
+  SESSION_ROUTES: DurableObjectNamespace<IngressAgent>;
   ANTHROPIC_API_KEY: string;
   ANTHROPIC_WEBHOOK_SIGNING_KEY?: string;
   CMA_AGENT_ID: string;
@@ -13,7 +15,6 @@ export interface Env {
   GATEWAY_ADMIN_SECRET: string;
   DISCORD_APPLICATION_ID: string;
   DISCORD_GUILD_ID: string;
-  DISCORD_CHANNEL_IDS: string;
   DISCORD_AMBIENT_CHANNEL_IDS?: string;
   CMA_AGENT_REVISION?: string;
   PUBLIC_BASE_URL: string;

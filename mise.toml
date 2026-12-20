@@ -29,7 +29,6 @@ usage = 'flag "--dry-run" help="Validate without deploying"'
 env.POC_WORKER_NAME = { required = true }
 env.DISCORD_APPLICATION_ID = { required = true }
 env.DISCORD_GUILD_ID = { required = true }
-env.DISCORD_CHANNEL_IDS = { required = true }
 env.PUBLIC_BASE_URL = { required = true }
 run = '''
 cf deploy {% if usage.dry_run %}--dry-run{% else %}--secrets-file .env.deploy{% endif %}

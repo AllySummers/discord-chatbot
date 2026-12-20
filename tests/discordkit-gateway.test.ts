@@ -57,12 +57,14 @@ const setup = (remaining = 1) => {
   const accept = vi
     .fn<(message: unknown) => Promise<void>>()
     .mockResolvedValue(undefined);
+  const getConversation = vi.fn<
+    (name: string) => { receiveGatewayMessage: typeof accept }
+  >(() => ({ receiveGatewayMessage: accept }));
   const env = {
     DISCORD_BOT_TOKEN: 'token',
     DISCORD_GUILD_ID: guild,
-    DISCORD_CHANNEL_IDS: channel,
     DISCORD_APPLICATION_ID: bot,
-    CONVERSATIONS: { getByName: () => ({ receiveGatewayMessage: accept }) },
+    CONVERSATIONS: { getByName: getConversation },
   } as unknown as Env;
   const context = {
     storage,
@@ -87,6 +89,7 @@ const setup = (remaining = 1) => {
     values,
     work,
     accept,
+    getConversation,
     alarm: () => alarm,
   };
 };
@@ -128,6 +131,34 @@ describe('Discordkit Gateway object', () => {
     expect(alarm()).toBeNull();
     await gateway.alarm();
     expect(MockSocket.sockets).toHaveLength(1);
+  });
+
+  it('routes an addressed thread message to the thread conversation', async () => {
+    const { gateway, work, accept, getConversation } = setup();
+    const thread = '100000000000000009';
+    await gateway.start();
+    MockSocket.sockets[0]!.receive({
+      op: 0,
+      s: 1,
+      t: 'MESSAGE_CREATE',
+      d: {
+        id: '100000000000000005',
+        guild_id: guild,
+        channel_id: thread,
+        type: 0,
+        author: { id: user },
+        content: `<@${bot}> help`,
+        mentions: [{ id: bot }],
+      },
+    });
+    await Promise.all(work);
+    expect(getConversation).toHaveBeenCalledExactlyOnceWith(
+      `${guild}:${thread}`,
+    );
+    expect(accept).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channelId: thread, explicit: true }),
+    );
+    await gateway.stop();
   });
 
   it('restores a stored Gateway session after an object restart', async () => {

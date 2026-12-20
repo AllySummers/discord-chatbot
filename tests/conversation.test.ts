@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn<() => AsyncIterable<unknown>>(),
   runTool: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   typing: vi.fn<(request: { channel: string }) => Promise<void>>(),
+  register: vi.fn<(channel: string) => Promise<void>>(),
 }));
 
 // oxlint-disable-next-line vitest/prefer-import-in-mock -- Only use the SDK surface exercised by the worker.
@@ -71,7 +72,7 @@ const setup = (
   runTool.mockResolvedValue({ message_id: 'sent' });
   const env = {
     DISCORD_GUILD_ID: guild,
-    DISCORD_CHANNEL_IDS: channel,
+    SESSION_ROUTES: { getByName: () => ({ register: mocks.register }) },
     DISCORD_AMBIENT_CHANNEL_IDS: channel,
     ANTHROPIC_API_KEY: 'key',
     ANTHROPIC_WEBHOOK_SIGNING_KEY: 'signed',
@@ -171,7 +172,7 @@ describe('Discord conversation queue', () => {
     db.close();
   });
 
-  it('accepts gateway messages in configured channels without checking public permissions', async () => {
+  it('accepts gateway messages without checking public permissions', async () => {
     const { conversation, db } = setup();
     const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchMock);
@@ -180,6 +181,15 @@ describe('Discord conversation queue', () => {
       { id: 'private' },
     ]);
     expect(fetchMock).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('does not submit a turn when session route registration fails', async () => {
+    const { conversation, tick, db } = setup();
+    mocks.register.mockRejectedValueOnce(new Error('storage unavailable'));
+    await conversation.accept(incoming('route-failure'));
+    await tick();
+    expect(mocks.send).not.toHaveBeenCalled();
     db.close();
   });
 
@@ -200,6 +210,10 @@ describe('Discord conversation queue', () => {
     await conversation.onSessionEvent('session', false);
     expect(mocks.create).toHaveBeenCalledOnce();
     expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(mocks.register).toHaveBeenCalledTimes(2);
+    expect(mocks.register.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.send.mock.invocationCallOrder[0],
+    );
     expect(runTool).not.toHaveBeenCalled();
     expect(db.prepare('SELECT * FROM jobs').all()).toEqual([]);
     db.close();
@@ -245,7 +259,7 @@ describe('Discord conversation queue', () => {
       .mockResolvedValueOnce({ id: 'second-session' });
     const first = setup();
     const otherChannel = '100000000000000009';
-    const second = setup({ DISCORD_CHANNEL_IDS: otherChannel });
+    const second = setup();
     await first.conversation.accept(incoming('first'));
     await second.conversation.accept({
       ...incoming('second'),
@@ -256,6 +270,10 @@ describe('Discord conversation queue', () => {
     expect(mocks.send.mock.calls.map(([session]) => session)).toEqual([
       'first-session',
       'second-session',
+    ]);
+    expect(mocks.register.mock.calls.map(([name]) => name)).toEqual([
+      `${guild}:${channel}`,
+      `${guild}:${otherChannel}`,
     ]);
     first.db.close();
     second.db.close();
@@ -306,6 +324,32 @@ describe('Discord conversation queue', () => {
         .all()
         .map(({ id }) => id),
     ).toEqual(['2', '3', '4', '5', '6']);
+    db.close();
+  });
+
+  it('routes a thread response and its session events to the thread', async () => {
+    const thread = '100000000000000009';
+    const { conversation, db, tick, runTool } = setup();
+    mocks.list.mockImplementation(
+      events(pause(['reply']), tool('reply', 'discord_send_message')),
+    );
+    await conversation.receiveGatewayMessage({
+      ...incoming('trigger'),
+      channelId: thread,
+    });
+    await tick();
+    expect(mocks.register).toHaveBeenCalledExactlyOnceWith(
+      `${guild}:${thread}`,
+    );
+    await conversation.onSessionEvent('session', false);
+    expect(runTool).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        currentChannel: thread,
+        triggeringMessage: 'trigger',
+      }),
+      'discord_send_message',
+      expect.anything(),
+    );
     db.close();
   });
 

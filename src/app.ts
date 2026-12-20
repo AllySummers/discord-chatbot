@@ -37,22 +37,19 @@ app.post('/webhooks/anthropic', bodyLimit({ maxSize: 16_384 }), async (c) => {
   if (typeof sessionId !== 'string' || !sessionId) {
     return c.text('Invalid session', 400);
   }
-  const channels = new Set(
-    c.env.DISCORD_CHANNEL_IDS.split(',')
-      .map((id) => id.trim())
-      .filter(Boolean),
-  );
   try {
-    // The configured allowlist is small; each object checks its own session mapping.
-    const results = await Promise.all(
-      [...channels].map((id) =>
-        c.env.CONVERSATIONS.getByName(
-          `${c.env.DISCORD_GUILD_ID}:${id}`,
-        ).onSessionEvent(sessionId, data.type === 'session.deleted'),
-      ),
-    );
-    if (results.includes(false)) {
-      return c.text('Retry later', 503);
+    const route = c.env.SESSION_ROUTES.getByName(`session:${sessionId}`);
+    const channel = await route.channel();
+    if (channel) {
+      const handled = await c.env.CONVERSATIONS.getByName(
+        channel,
+      ).onSessionEvent(sessionId, data.type === 'session.deleted');
+      if (!handled) {
+        return c.text('Retry later', 503);
+      }
+      if (data.type === 'session.deleted') {
+        await route.clear();
+      }
     }
   } catch {
     console.error('cma: webhook dispatch failed');
@@ -87,11 +84,7 @@ app.post('/admin/gateway/:action', async (c) => {
     case 'stop':
       return c.json(await gateway.stop());
     case 'start': {
-      if (
-        !c.env.DISCORD_APPLICATION_ID ||
-        !c.env.DISCORD_GUILD_ID ||
-        !c.env.DISCORD_CHANNEL_IDS
-      ) {
+      if (!c.env.DISCORD_APPLICATION_ID || !c.env.DISCORD_GUILD_ID) {
         return c.text('Not configured', 503);
       }
       const result = await gateway.start();

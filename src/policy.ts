@@ -2,17 +2,8 @@ import * as z from 'zod';
 import type { Env } from './env';
 
 /** Validate a raw Discord Gateway message before routing it. */
-export const isAllowedMessage = (
-  data: unknown,
-  guildId: string,
-  channelIds: ReadonlyArray<string>,
-): boolean => {
-  if (
-    !data ||
-    typeof data !== 'object' ||
-    !guildId ||
-    channelIds.length === 0
-  ) {
+export const isAllowedMessage = (data: unknown, guildId: string): boolean => {
+  if (!data || typeof data !== 'object' || !guildId) {
     return false;
   }
   const message = data as Record<string, unknown>;
@@ -24,7 +15,6 @@ export const isAllowedMessage = (
   return (
     message.guild_id === guildId &&
     typeof message.channel_id === 'string' &&
-    channelIds.includes(message.channel_id) &&
     typeof message.id === 'string' &&
     typeof user.id === 'string' &&
     user.bot !== true &&
@@ -98,19 +88,12 @@ export interface ChannelMessage {
 
 export const parseGatewayMessage = (
   event: unknown,
-  env: Pick<
-    Env,
-    'DISCORD_GUILD_ID' | 'DISCORD_CHANNEL_IDS' | 'DISCORD_APPLICATION_ID'
-  >,
+  env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
 ): ChannelMessage | undefined => {
   const parsed = gatewayEnvelope.safeParse(event);
   if (
     !parsed.success ||
-    !isAllowedMessage(
-      parsed.data.data,
-      env.DISCORD_GUILD_ID,
-      channelIds(env.DISCORD_CHANNEL_IDS),
-    )
+    !isAllowedMessage(parsed.data.data, env.DISCORD_GUILD_ID)
   ) {
     return;
   }

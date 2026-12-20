@@ -27,10 +27,7 @@ const RECENT_WINDOW = 10 * 60_000;
 const DAY = 86_400_000;
 const BATCH_DELAY = 2000;
 
-/**
- * One object per allowed Discord channel, with one CMA session and ordered
- * work.
- */
+/** One object per Discord channel, with one CMA session and ordered work. */
 export class Conversation extends DurableObject<Env> {
   private readonly discord = new Discord(this.env.DISCORD_BOT_TOKEN);
   private busy = false;
@@ -89,10 +86,7 @@ export class Conversation extends DurableObject<Env> {
   }
 
   public async receiveGatewayMessage(message: ChannelMessage): Promise<void> {
-    if (
-      message.guildId !== this.env.DISCORD_GUILD_ID ||
-      !channelIds(this.env.DISCORD_CHANNEL_IDS).includes(message.channelId)
-    ) {
+    if (message.guildId !== this.env.DISCORD_GUILD_ID) {
       return;
     }
     await this.accept(message);
@@ -101,10 +95,7 @@ export class Conversation extends DurableObject<Env> {
   public async accept(message: ChannelMessage): Promise<void> {
     const { sql } = this.ctx.storage;
     const now = Date.now();
-    if (
-      message.guildId !== this.env.DISCORD_GUILD_ID ||
-      !channelIds(this.env.DISCORD_CHANNEL_IDS).includes(message.channelId)
-    ) {
+    if (message.guildId !== this.env.DISCORD_GUILD_ID) {
       return;
     }
     const ambient = !message.explicit;
@@ -324,9 +315,6 @@ export class Conversation extends DurableObject<Env> {
     if (job.phase === 'queued' || job.phase === 'ambient') {
       const incoming = JSON.parse(job.content) as ChannelMessage;
       if (
-        !channelIds(this.env.DISCORD_CHANNEL_IDS).includes(
-          incoming.channelId,
-        ) ||
         incoming.guildId !== this.env.DISCORD_GUILD_ID ||
         Date.now() - job.started_at >= MAX_RUN_MS
       ) {
@@ -424,6 +412,10 @@ export class Conversation extends DurableObject<Env> {
           revision,
         );
       }
+      // Register before sending so the first session event can be routed.
+      await this.env.SESSION_ROUTES.getByName(`session:${sessionId}`).register(
+        `${incoming.guildId}:${incoming.channelId}`,
+      );
       sql.exec(
         "UPDATE jobs SET phase = 'submitting', started_at = ? WHERE id = ?",
         Date.now(),
@@ -574,15 +566,6 @@ export class Conversation extends DurableObject<Env> {
                 Date.now(),
               );
               try {
-                if (
-                  !channelIds(this.env.DISCORD_CHANNEL_IDS).includes(
-                    job.channel_id,
-                  )
-                ) {
-                  throw new DiscordToolError(
-                    'The conversation channel is no longer allowed.',
-                  );
-                }
                 // oxlint-disable-next-line eslint/no-await-in-loop -- tool calls must remain ordered
                 const value = await runDiscordTool(
                   {

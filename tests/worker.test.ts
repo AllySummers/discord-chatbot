@@ -28,7 +28,6 @@ const makeEnv = () => {
       DISCORD_BOT_TOKEN: 'bot-token',
       DISCORD_APPLICATION_ID: 'app',
       DISCORD_GUILD_ID: 'guild',
-      DISCORD_CHANNEL_IDS: 'channel',
       PUBLIC_BASE_URL: 'https://example.com',
       DISCORD_GATEWAY: namespace(gateway),
     } as unknown as Env,
@@ -45,10 +44,18 @@ describe('worker routes', () => {
     const getByName = vi.fn<
       (name: string) => { onSessionEvent: typeof onSessionEvent }
     >(() => ({ onSessionEvent }));
+    const channelLookup = vi
+      .fn<() => Promise<string | undefined>>()
+      .mockResolvedValue('guild:channel');
+    const clear = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const getRoute = vi.fn<
+      (name: string) => { channel: typeof channelLookup; clear: typeof clear }
+    >(() => ({ channel: channelLookup, clear }));
     Object.assign(env, {
       ANTHROPIC_API_KEY: 'test-key',
       ANTHROPIC_WEBHOOK_SIGNING_KEY: `whsec_${rawKey.toString('base64')}`,
       CONVERSATIONS: { getByName },
+      SESSION_ROUTES: { getByName: getRoute },
     });
     const body = JSON.stringify({
       type: 'event',
@@ -76,6 +83,14 @@ describe('worker routes', () => {
     expect((await request(body)).status).toBe(204);
     expect(getByName).toHaveBeenCalledExactlyOnceWith('guild:channel');
     expect(onSessionEvent).toHaveBeenCalledExactlyOnceWith('session', true);
+    expect(getRoute).toHaveBeenCalledExactlyOnceWith('session:session');
+    expect(clear).toHaveBeenCalledOnce();
+    onSessionEvent.mockResolvedValueOnce(false);
+    expect((await request(body)).status).toBe(503);
+    expect(clear).toHaveBeenCalledOnce();
+    channelLookup.mockResolvedValueOnce(undefined);
+    expect((await request(body)).status).toBe(204);
+    expect(onSessionEvent).toHaveBeenCalledTimes(2);
   });
 
   it('exposes health and no generic gateway controls', async () => {
