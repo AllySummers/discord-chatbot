@@ -2,7 +2,7 @@ import Anthropic, { NotFoundError } from '@anthropic-ai/sdk';
 import { ChannelType } from '@discordkit/client';
 import { DurableObject } from 'cloudflare:workers';
 import { createCmaClient } from './cma';
-import { createDiscordRest, describeDiscordRestError } from './discord-rest';
+import { describeDiscordRestError } from './discord-rest';
 import {
   DiscordToolError,
   isDiscordWrite,
@@ -40,7 +40,6 @@ const BATCH_DELAY = 2000;
  */
 export class Conversation extends DurableObject<Env> {
   private busy = false;
-  private rest = createDiscordRest(this.env.DISCORD_BOT_TOKEN);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -593,7 +592,7 @@ export class Conversation extends DurableObject<Env> {
                 }
                 // oxlint-disable-next-line eslint/no-await-in-loop -- tool calls must remain ordered
                 const value = await runDiscordTool(
-                  this.rest,
+                  this.env.DISCORD_BOT_TOKEN,
                   {
                     guildId: this.env.DISCORD_GUILD_ID,
                     botId: this.env.DISCORD_APPLICATION_ID,

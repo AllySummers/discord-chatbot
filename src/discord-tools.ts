@@ -1,18 +1,21 @@
 import type Anthropic from '@anthropic-ai/sdk';
-import type { REST, RouteLike } from '@discordjs/rest';
 import {
   ChannelType,
-  OverwriteType,
-  PermissionFlagsBits,
-  Routes,
-  type APIMessage,
-  type RESTGetAPIChannelMessageResult,
-  type RESTGetAPIChannelMessagesPinsResult,
-  type RESTGetAPIChannelMessagesResult,
-  type RESTGetAPIChannelResult,
-  type RESTGetAPIGuildRolesResult,
-} from 'discord-api-types/v10';
+  createMessage,
+  createReaction,
+  deleteMessage,
+  deleteOwnReaction,
+  editMessage,
+  getChannel,
+  getChannelMessage,
+  getChannelMessages,
+  getChannelPins,
+  getGuildRoles,
+  type Message,
+} from '@discordkit/client';
+import { OverwriteType, PermissionFlagsBits } from 'discord-api-types/v10';
 import * as z from 'zod';
+import { discordkit } from './discordkit-rest';
 
 const snowflake = /^\d{17,20}$/;
 const discordLink =
@@ -61,7 +64,7 @@ const tool = <Schema extends z.ZodObject>(
 
 const messageIdSchema = z.string().regex(snowflake);
 const content = z.string().trim().min(1).max(1800);
-const mentionsDisabled = { parse: [], replied_user: false };
+const mentionsDisabled = { parse: [], repliedUser: false };
 const writeNames = new Set([
   'discord_send_message',
   'discord_add_reaction',
@@ -164,7 +167,7 @@ export class DiscordToolError extends Error {
 }
 
 export const runDiscordTool = async (
-  rest: REST,
+  token: string,
   context: {
     guildId: string;
     currentChannel: string;
@@ -192,39 +195,37 @@ export const runDiscordTool = async (
     throw new DiscordToolError(z.prettifyError(parsed.error));
   }
   const args = parsed.data;
-  const get = async <T>(
-    route: RouteLike,
-    query?: URLSearchParams,
-  ): Promise<T> => (await rest.get(route, { query })) as T;
+  discordkit(token);
   if ('emoji' in args) {
     const target = args.target_message ?? triggeringMessage;
-    const route = Routes.channelMessageOwnReaction(
-      currentChannel,
-      target,
-      encodeURIComponent(args.emoji),
-    );
+    const request = {
+      channel: currentChannel,
+      message: target,
+      emoji: encodeURIComponent(args.emoji),
+    };
     await (name === 'discord_remove_reaction'
-      ? rest.delete(route)
-      : rest.put(route));
+      ? deleteOwnReaction(request)
+      : createReaction(request));
     return { emoji: args.emoji, message_id: target };
   }
   if ('owned_message' in args) {
-    const route = Routes.channelMessage(currentChannel, args.owned_message);
-    const message = await get<RESTGetAPIChannelMessageResult>(route);
+    const request = { channel: currentChannel, message: args.owned_message };
+    const message = await getChannelMessage(request);
     if (
       !context.botId ||
       message.author.id !== context.botId ||
-      message.channel_id !== currentChannel
+      message.channelId !== currentChannel
     ) {
       throw new DiscordToolError(
         'Only this bot’s own messages in the current channel can be changed.',
       );
     }
-    await ('content' in args
-      ? rest.patch(route, {
-          body: { content: args.content, allowed_mentions: mentionsDisabled },
+    await ('content' in args && typeof args.content === 'string'
+      ? editMessage({
+          ...request,
+          body: { content: args.content, allowedMentions: mentionsDisabled },
         })
-      : rest.delete(route));
+      : deleteMessage(request));
     return { message_id: args.owned_message };
   }
   if ('content' in args) {
@@ -241,19 +242,15 @@ export const runDiscordTool = async (
           .map((byte) => byte.toString(16).padStart(2, '0'))
           .join('')
       : undefined;
-    const sent = (await rest.post(Routes.channelMessages(currentChannel), {
-      body: {
-        content: args.content,
-        allowed_mentions: mentionsDisabled,
-        ...(nonce && { nonce, enforce_nonce: true }),
-        ...(args.reply_to && {
-          message_reference: {
-            message_id: args.reply_to,
-            fail_if_not_exists: true,
-          },
-        }),
-      },
-    })) as Pick<APIMessage, 'id'>;
+    const body = {
+      content: args.content,
+      allowedMentions: mentionsDisabled,
+      ...(nonce && { nonce, enforceNonce: true }),
+      ...(args.reply_to && {
+        messageReference: { messageId: args.reply_to, failIfNotExists: true },
+      }),
+    };
+    const sent = await createMessage({ channel: currentChannel, body });
     return { message_id: sent.id };
   }
   const linkedChannel = (value: string) => {
@@ -285,26 +282,22 @@ export const runDiscordTool = async (
     }
     messageId = messageFromLink ?? args.message;
   }
-  const metadata = await get<RESTGetAPIChannelResult>(
-    Routes.channel(channelId),
-  );
+  const metadata = await getChannel({ channel: channelId });
   if (
     metadata.id !== channelId ||
-    metadata.type !== ChannelType.GuildText ||
-    metadata.guild_id !== guildId ||
+    metadata.type !== ChannelType.GUILD_TEXT ||
+    metadata.guildId !== guildId ||
     metadata.nsfw === true
   ) {
     throw new DiscordToolError(
       'Only public text channels in this server are supported.',
     );
   }
-  const overwrites = metadata.permission_overwrites;
+  const overwrites = metadata.permissionOverwrites;
   if (!Array.isArray(overwrites)) {
     throw new DiscordToolError('Discord did not return channel permissions.');
   }
-  const roles = await get<RESTGetAPIGuildRolesResult>(
-    Routes.guildRoles(guildId),
-  );
+  const roles = await getGuildRoles({ guild: guildId });
   const everyone = roles.find((role) => role.id === guildId);
   const overwrite = overwrites.find(
     (entry) => entry.id === guildId && entry.type === OverwriteType.Role,
@@ -327,18 +320,16 @@ export const runDiscordTool = async (
     );
   }
   const url = `https://discord.com/channels/${guildId}/${channelId}`;
-  const summarize = (message: APIMessage) => ({
+  const summarize = (message: Message) => ({
     id: message.id,
-    author: message.author.global_name ?? message.author.username,
+    author: message.author.globalName ?? message.author.username,
     text: message.content.slice(0, 1800),
     timestamp: message.timestamp,
     url: `${url}/${message.id}`,
   });
   if (messageId) {
     return summarize(
-      await get<RESTGetAPIChannelMessageResult>(
-        Routes.channelMessage(channelId, messageId),
-      ),
+      await getChannelMessage({ channel: channelId, message: messageId }),
     );
   }
   if (name === 'discord_get_channel') {
@@ -349,26 +340,26 @@ export const runDiscordTool = async (
       url,
     };
   }
-  if (!('limit' in args)) {
+  if (!('limit' in args) || typeof args.limit !== 'number') {
     throw new DiscordToolError('Missing message list options.');
   }
-  const query = new URLSearchParams({ limit: String(args.limit) });
   if (name === 'discord_list_pins') {
-    const { items, has_more } = await get<RESTGetAPIChannelMessagesPinsResult>(
-      Routes.channelMessagesPins(channelId),
-      query,
-    );
+    // The endpoint returns an object, despite the current package return type.
+    const pins = (await getChannelPins({
+      channel: channelId,
+      params: { limit: args.limit },
+    })) as unknown as { items: Array<{ message: Message }>; hasMore: boolean };
     return {
-      messages: items.map(({ message }) => summarize(message)),
-      has_more,
+      messages: pins.items.map(({ message }) => summarize(message)),
+      has_more: pins.hasMore,
     };
   }
-  if (channelId === currentChannel) {
-    query.set('before', triggeringMessage);
-  }
-  const messages = await get<RESTGetAPIChannelMessagesResult>(
-    Routes.channelMessages(channelId),
-    query,
-  );
+  const messages = await getChannelMessages({
+    channel: channelId,
+    params: {
+      limit: args.limit,
+      ...(channelId === currentChannel ? { before: triggeringMessage } : {}),
+    },
+  });
   return messages.map((message) => summarize(message));
 };

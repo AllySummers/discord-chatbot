@@ -61,9 +61,8 @@ export class IngressAgent extends DurableObject<Env> {
       };
     }
     try {
-      this.rest.setToken(this.env.DISCORD_BOT_TOKEN);
       const value = await runDiscordTool(
-        this.rest,
+        this.env.DISCORD_BOT_TOKEN,
         {
           guildId: this.env.DISCORD_GUILD_ID,
           botId: this.env.DISCORD_APPLICATION_ID,

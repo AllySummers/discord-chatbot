@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RateLimitError } from '@discordjs/rest';
+import { DiscordAPIError } from '@discordkit/client';
 import { createDiscordRest } from '../src/discord-rest';
 import { runDiscordTool } from '../src/discord-tools';
 
@@ -26,7 +26,7 @@ const entry = {
 };
 const run = (name: string, args: object) =>
   runDiscordTool(
-    createDiscordRest('token'),
+    'token',
     {
       guildId: guild,
       currentChannel: origin,
@@ -94,15 +94,13 @@ describe('Discord tools', () => {
   ])(
     'refuses $name on messages from another author',
     async ({ name, input }) => {
-      const fetchMock = vi
-        .fn<typeof fetch>()
-        .mockResolvedValueOnce(
-          Response.json({
-            ...entry,
-            author: { id: target },
-            channel_id: origin,
-          }),
-        );
+      const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+        Response.json({
+          ...entry,
+          author: { id: target },
+          channel_id: origin,
+        }),
+      );
       vi.stubGlobal('fetch', fetchMock);
       await expect(run(name, input)).rejects.toThrow('own messages');
       expect(fetchMock).toHaveBeenCalledOnce();
@@ -136,7 +134,7 @@ describe('Discord tools', () => {
     vi.stubGlobal('fetch', fetchMock);
     await expect(
       run('discord_send_message', { content: 'Hi' }),
-    ).rejects.toBeInstanceOf(RateLimitError);
+    ).rejects.toBeInstanceOf(DiscordAPIError);
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 

@@ -3,3 +3,5 @@ minimumReleaseAgeExclude:
 allowBuilds:
   core-js-pure: false
   workerd: true
+patchedDependencies:
+  '@discordkit/core@4.3.0': patches/@discordkit__core@4.3.0.patch

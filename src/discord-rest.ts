@@ -5,6 +5,7 @@ import {
   REST,
   type ResponseLike,
 } from '@discordjs/rest';
+import { DiscordAPIError as DiscordkitAPIError } from '@discordkit/client';
 
 export const createDiscordRest = (token: string): REST =>
   new REST({
@@ -37,6 +38,17 @@ export const createDiscordRest = (token: string): REST =>
 export const describeDiscordRestError = (
   error: unknown,
 ): string | undefined => {
+  if (error instanceof DiscordkitAPIError && error.status === 429) {
+    return 'Discord is rate-limiting requests. Try again shortly.';
+  }
+  if (error instanceof DiscordkitAPIError) {
+    const code =
+      typeof error.code === 'number' ? `, Discord code ${error.code}` : '';
+    const detail = `HTTP ${error.status}${code}`;
+    return error.status === 403
+      ? `Discord denied the bot access to this resource (${detail}).`
+      : `Discord rejected the request (${detail}).`;
+  }
   if (error instanceof RateLimitError) {
     return 'Discord is rate-limiting requests. Try again shortly.';
   }

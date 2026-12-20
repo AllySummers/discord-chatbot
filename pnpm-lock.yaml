@@ -181,6 +181,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@discordkit/core@4.3.0': 02fcbd45f80d1aa9f17637870b80fa91e537f79152b551848b7ea3d4ad206c68
+
 importers:
 
   .:
@@ -1565,17 +1568,17 @@ snapshots:
 
   '@discordkit/client@4.6.0(valibot@1.6.0(typescript@7.1.2))':
     dependencies:
-      '@discordkit/core': 4.3.0(valibot@1.6.0(typescript@7.1.2))
+      '@discordkit/core': 4.3.0(patch_hash=02fcbd45f80d1aa9f17637870b80fa91e537f79152b551848b7ea3d4ad206c68)(valibot@1.6.0(typescript@7.1.2))
       valibot: 1.6.0(typescript@7.1.2)
 
-  '@discordkit/core@4.3.0(valibot@1.6.0(typescript@7.1.2))':
+  '@discordkit/core@4.3.0(patch_hash=02fcbd45f80d1aa9f17637870b80fa91e537f79152b551848b7ea3d4ad206c68)(valibot@1.6.0(typescript@7.1.2))':
     dependencies:
       valibot: 1.6.0(typescript@7.1.2)
 
   '@discordkit/gateway@1.0.4(valibot@1.6.0(typescript@7.1.2))':
     dependencies:
       '@discordkit/client': 4.6.0(valibot@1.6.0(typescript@7.1.2))
-      '@discordkit/core': 4.3.0(valibot@1.6.0(typescript@7.1.2))
+      '@discordkit/core': 4.3.0(patch_hash=02fcbd45f80d1aa9f17637870b80fa91e537f79152b551848b7ea3d4ad206c68)(valibot@1.6.0(typescript@7.1.2))
       valibot: 1.6.0(typescript@7.1.2)
 
   '@emnapi/runtime@1.11.3':
