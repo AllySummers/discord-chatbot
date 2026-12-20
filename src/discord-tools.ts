@@ -15,7 +15,7 @@ import {
 } from '@discordkit/client';
 import { OverwriteType, PermissionFlagsBits } from 'discord-api-types/v10';
 import * as z from 'zod';
-import { discordkit } from './discordkit-rest';
+import { discordkit } from './discordkit-rest.ts';
 
 const snowflake = /^\d{17,20}$/;
 const discordLink =
