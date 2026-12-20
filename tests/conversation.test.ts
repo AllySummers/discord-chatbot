@@ -203,6 +203,44 @@ describe('Discord conversation queue', () => {
     db.close();
   });
 
+  it('reuses a persisted session after the channel object restarts', async () => {
+    const first = setup();
+    await first.conversation.accept(incoming('before'));
+    await first.tick();
+    await first.tick();
+    const restarted = setup({}, first.db);
+    await restarted.conversation.accept(incoming('after'));
+    await restarted.tick();
+    expect(mocks.create).toHaveBeenCalledOnce();
+    expect(mocks.send.mock.calls.map(([session]) => session)).toEqual([
+      'session',
+      'session',
+    ]);
+    first.db.close();
+  });
+
+  it('keeps separate sessions for separate channel objects', async () => {
+    mocks.create
+      .mockResolvedValueOnce({ id: 'first-session' })
+      .mockResolvedValueOnce({ id: 'second-session' });
+    const first = setup();
+    const otherChannel = '100000000000000009';
+    const second = setup({ DISCORD_CHANNEL_IDS: otherChannel });
+    await first.conversation.accept(incoming('first'));
+    await second.conversation.accept({
+      ...incoming('second'),
+      channelId: otherChannel,
+    });
+    await first.tick();
+    await second.tick();
+    expect(mocks.send.mock.calls.map(([session]) => session)).toEqual([
+      'first-session',
+      'second-session',
+    ]);
+    first.db.close();
+    second.db.close();
+  });
+
   it('coalesces eligible ambient messages and sends bounded context only on a positive decision', async () => {
     const { conversation, tick, db } = setup();
     mocks.classify.mockResolvedValue(decision('{"participate":true}'));
