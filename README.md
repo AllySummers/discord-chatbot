@@ -14,7 +14,7 @@ mise run dev
 
 ## Setup
 
-Copy `.env.example` to the ignored `.env.config` and fill in the Worker name, Discord application, guild ID, and the HTTPS origin. A non-workers.dev hostname is configured as a Worker custom domain and must belong to an active zone in the Cloudflare account. Put `DISCORD_BOT_TOKEN`, `GATEWAY_ADMIN_SECRET`, `ANTHROPIC_API_KEY`, and `ANTHROPIC_WEBHOOK_SIGNING_KEY` in the ignored `.env.deploy` file. The Gateway admin secret must be at least 32 characters and differ from the bot token. For local development, use an ignored `.dev.vars` file with the same secret bindings. Never commit credentials.
+Copy `.env.example` to the ignored `.env.config` and fill in the Discord application and guild ID. The Worker name (`discord-cma-poc`) and HTTPS origin (`https://duckpond.ay.ms`) are set in `cloudflare.config.ts`. The origin's non-workers.dev hostname is configured as a Worker custom domain and must belong to an active zone in the Cloudflare account. Put `DISCORD_BOT_TOKEN`, `GATEWAY_ADMIN_SECRET`, `ANTHROPIC_API_KEY`, and `ANTHROPIC_WEBHOOK_SIGNING_KEY` in the ignored `.env.deploy` file. The Gateway admin secret must be at least 32 characters and differ from the bot token. For local development, use an ignored `.dev.vars` file with the same secret bindings. Never commit credentials.
 
 Set `ANTHROPIC_MODEL` in `.env.config`, then run `mise run provision` to create the dedicated agent, Anthropic-managed environment, and shared memory store. The [task](mise-tasks/provision.ts) records `CMA_AGENT_ID`, `CMA_AGENT_REVISION`, `CMA_ENVIRONMENT_ID`, and `CMA_MEMORY_STORE_ID` in `.env.config` and reuses them on later runs. The environment has unrestricted network access; the agent can use the sandbox's bash, read and write tools as well as web search and web fetch. If creation succeeds remotely but a local ID cannot be saved, check the Anthropic console before retrying to avoid creating a duplicate.
 
@@ -28,9 +28,9 @@ Every visible action requires a Discord tool call. CMA can send a plain message 
 
 ## Deployment and operation
 
-Choose a disposable Worker name that does not already exist. `mise run deploy --dry-run` validates the configuration without uploading. After approval, deploy with `mise run deploy`; the task supplies `.env.deploy` to `cf`. Deployment can create resources and replace an existing Worker's active traffic, so verify the account and name first.
+`mise run deploy --dry-run` validates the configuration without uploading. After approval, deploy with `mise run deploy`; the task supplies `.env.deploy` to `cf`. Deployment can create resources and replace an existing Worker's active traffic, so verify the account and hardcoded name first.
 
-For webhook delivery, register `/webhooks/anthropic` on `PUBLIC_BASE_URL` in the Claude Console workspace used by the bot. Subscribe to `session.status_idled`, `session.status_terminated`, `session.budget_reached`, and `session.deleted`. Save the signing secret as `ANTHROPIC_WEBHOOK_SIGNING_KEY` in the ignored `.env.deploy` file. Enable the endpoint after deploying the handler. Redeploying to the same URL does not require a new key.
+For webhook delivery, register `/webhooks/anthropic` on `https://duckpond.ay.ms` in the Claude Console workspace used by the bot. Subscribe to `session.status_idled`, `session.status_terminated`, `session.budget_reached`, and `session.deleted`. Save the signing secret as `ANTHROPIC_WEBHOOK_SIGNING_KEY` in the ignored `.env.deploy` file. Enable the endpoint after deploying the handler. Redeploying to the same URL does not require a new key.
 
 Signed Anthropic webhooks wake the queue when turns pause for tools or finish. The signing key is required before starting a turn. There is no periodic CMA polling; one alarm checks at the 15-minute deadline and clears a stuck turn if needed. Direct requests show a typing indicator while the agent is working. Tool and lifecycle logs omit chat content.
 

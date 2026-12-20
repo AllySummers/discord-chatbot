@@ -1,7 +1,6 @@
 #!/usr/bin/env -S node --env-file=.env.deploy
 //MISE description = "Create or update the dedicated managed agent and environment"
 //MISE env.ANTHROPIC_MODEL = { required = true }
-//MISE env.POC_WORKER_NAME = { required = true }
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -191,8 +190,7 @@ export const provision = async (
 const main = async () => {
   if (
     !process.env.ANTHROPIC_API_KEY ||
-    !process.env.ANTHROPIC_MODEL ||
-    !process.env.POC_WORKER_NAME
+    !process.env.ANTHROPIC_MODEL
   ) {
     throw new Error('Missing provisioning configuration');
   }
@@ -205,7 +203,7 @@ const main = async () => {
       memoryStoreId: process.env.CMA_MEMORY_STORE_ID || undefined,
       model: process.env.ANTHROPIC_MODEL,
       prompt: readFileSync('prompts/agent.md', 'utf8'),
-      name: process.env.POC_WORKER_NAME,
+      name: 'discord-cma-poc',
     },
     saveId,
   );

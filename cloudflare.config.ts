@@ -1,8 +1,8 @@
 import { bindings, defineConfig, exports } from 'cf/config';
 
-const workerName = process.env.POC_WORKER_NAME ?? 'discord-cma-poc';
-const publicOrigin = process.env.PUBLIC_BASE_URL;
-const hostname = publicOrigin ? new URL(publicOrigin).hostname : '';
+const workerName = 'discord-cma-poc';
+const publicOrigin = 'https://duckpond.ay.ms';
+const hostname = new URL(publicOrigin).hostname;
 
 export default defineConfig({
   worker: {
@@ -50,7 +50,7 @@ export default defineConfig({
         process.env.DISCORD_AMBIENT_CHANNEL_IDS ?? '',
       ),
       CMA_AGENT_REVISION: bindings.text(process.env.CMA_AGENT_REVISION ?? ''),
-      PUBLIC_BASE_URL: bindings.text(process.env.PUBLIC_BASE_URL ?? ''),
+      PUBLIC_BASE_URL: bindings.text(publicOrigin),
     },
     exports: {
       Conversation: exports.durableObject({ storage: 'sqlite' }),
