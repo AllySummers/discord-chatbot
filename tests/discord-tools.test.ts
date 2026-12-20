@@ -51,13 +51,17 @@ describe('Discord tools', () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
-        Response.json({ url: 'https://api.memegen.link/images/aag/hello/world.png' }),
+        Response.json({
+          url: 'https://api.memegen.link/images/aag/hello/world.png',
+        }),
       )
-      .mockResolvedValueOnce(new Response(image, { headers: { 'content-type': 'image/png' } }))
+      .mockResolvedValueOnce(
+        new Response(image, { headers: { 'content-type': 'image/png' } }),
+      )
       .mockResolvedValueOnce(Response.json({ id: message }));
     vi.stubGlobal('fetch', fetchMock);
     await expect(
-      run('discord_generate_meme', {
+      run('meme_generate', {
         template_id: 'aag',
         text: ['hello', 'world'],
         caption: 'Meme time',
@@ -67,12 +71,16 @@ describe('Discord tools', () => {
       message_id: message,
       image_url: 'https://api.memegen.link/images/aag/hello/world.png',
     });
-    expect(String(fetchMock.mock.calls[0]?.[1]?.body)).toContain('template_id=aag');
-    expect(String(fetchMock.mock.calls[0]?.[1]?.body)).toContain('text%5B%5D=hello');
+    expect(String(fetchMock.mock.calls[0]?.[1]?.body)).toContain(
+      '"template_id":"aag"',
+    );
+    expect(String(fetchMock.mock.calls[0]?.[1]?.body)).toContain(
+      '"text":["hello","world"]',
+    );
     const multipart = fetchMock.mock.calls[2]?.[1]?.body;
     expect(multipart).toBeInstanceOf(FormData);
     const payload = (multipart as FormData).get('payload_json');
-    expect(typeof payload).toBe('string');
+    expect(payload).toBeTypeOf('string');
     expect(payload).toContain('Meme time');
     expect((multipart as FormData).getAll('payload_json')).toHaveLength(1);
     expect((multipart as FormData).get('files[0]')).toBeInstanceOf(Blob);
@@ -184,7 +192,7 @@ describe('Discord tools', () => {
       ],
     });
     const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(body.flags).toBe(32768);
+    expect(body.flags).toBe(32_768);
     expect(body.components[0].components[1].components[0].custom_id).toBe(
       'cma:player',
     );

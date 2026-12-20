@@ -250,15 +250,17 @@ describe('Discord conversation queue', () => {
     );
     expect(opened?.custom_id).toMatch(/^cma:s:/);
     const id = opened!.custom_id.slice(6);
-    expect(
-      await conversation.modalSubmission(id, '100000000000000099'),
-    ).toBeUndefined();
-    expect(await conversation.modalSubmission(id, user)).toEqual({
+    await expect(
+      conversation.modalSubmission(id, '100000000000000099'),
+    ).resolves.toBeUndefined();
+    await expect(conversation.modalSubmission(id, user)).resolves.toEqual({
       sourceMessageId: '100000000000000005',
       action: 'signup',
     });
     vi.setSystemTime(Date.now() + 16 * 60_000);
-    expect(await conversation.modalSubmission(id, user)).toBeUndefined();
+    await expect(
+      conversation.modalSubmission(id, user),
+    ).resolves.toBeUndefined();
   });
 
   it('does not deduplicate a message before its recovery alarm is scheduled', async () => {

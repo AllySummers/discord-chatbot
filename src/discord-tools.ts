@@ -311,27 +311,98 @@ const tools = {
       return { message_id: sent.id };
     },
   }),
-  discord_generate_meme: tool({
+  meme_search_templates: tool({
     description:
-      'Generate a meme from a memegen.link template and attach the image to the current channel. Use the template ID and provide text lines in order. Find template IDs from https://memegen.link/templates.',
+      'Search MemeGen templates by name, keyword, or example text. Use this before making a meme to choose a format that fits the joke. Results include template ID, name, line count, keywords, styles, and example captions.',
+    schema: z.strictObject({
+      query: z.string().trim().min(1).max(100),
+    }),
+    execute: async (_context, args) => {
+      const response = await fetch(
+        `https://api.memegen.link/templates?filter=${encodeURIComponent(args.query)}`,
+      );
+      if (!response.ok) {
+        throw new DiscordToolError(
+          `Meme template search failed (${response.status}).`,
+        );
+      }
+      const templates: unknown = await response.json();
+      if (!Array.isArray(templates)) {
+        throw new DiscordToolError(
+          'Meme API returned an invalid template list.',
+        );
+      }
+      return templates.slice(0, 20).map((item) => {
+        if (!item || typeof item !== 'object') {
+          return {};
+        }
+        const template = item as Record<string, unknown>;
+        const { example } = template;
+        return {
+          id: template.id,
+          name: template.name,
+          lines: template.lines,
+          keywords: template.keywords,
+          styles: template.styles,
+          example:
+            example && typeof example === 'object'
+              ? (example as Record<string, unknown>).text
+              : undefined,
+        };
+      });
+    },
+  }),
+  meme_get_template: tool({
+    description:
+      'Get MemeGen metadata and example captions for one template ID. Use this to confirm its line count and available styles before generating.',
+    schema: z.strictObject({
+      template_id: z.string().regex(/^[a-z0-9_-]{1,40}$/i),
+    }),
+    execute: async (_context, args) => {
+      const response = await fetch(
+        `https://api.memegen.link/templates/${encodeURIComponent(args.template_id)}`,
+      );
+      if (!response.ok) {
+        throw new DiscordToolError(
+          `Meme template lookup failed (${response.status}).`,
+        );
+      }
+      return response.json();
+    },
+  }),
+  meme_generate: tool({
+    description:
+      'Generate a meme from a MemeGen template and attach the image to the current channel. Search templates first and choose one whose example caption structure fits the joke. Use the template line count and put text lines in order. Optional style must be supported by that template.',
     schema: z.strictObject({
       template_id: z.string().regex(/^[a-z0-9_-]{1,40}$/i),
       text: z.array(z.string().trim().min(1).max(200)).min(1).max(10),
-      caption: content.optional().describe('Optional message to send with the meme.'),
+      style: z.array(z.string().trim().min(1).max(200)).max(10).optional(),
+      layout: z.enum(['default', 'top']).optional(),
+      font: z.string().trim().min(1).max(80).optional(),
+      extension: z.enum(['png', 'jpg', 'gif', 'webp']).optional(),
+      caption: content
+        .optional()
+        .describe('Optional message to send with the meme.'),
       reply_to: messageIdSchema.optional(),
     }),
     write: true,
     execute: async (context, args) => {
       const response = await fetch('https://api.memegen.link/images', {
         method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams([
-          ['template_id', args.template_id],
-          ...args.text.map((line) => ['text[]', line] as [string, string]),
-        ]),
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          template_id: args.template_id,
+          text: args.text,
+          ...(args.style && { style: args.style }),
+          ...(args.layout && { layout: args.layout }),
+          ...(args.font && { font: args.font }),
+          ...(args.extension && { extension: args.extension }),
+        }),
       });
       if (!response.ok) {
-        throw new DiscordToolError(`Meme generation failed (${response.status}).`);
+        throw new DiscordToolError(
+          `Meme generation failed (${response.status}).`,
+        );
       }
       const result: unknown = await response.json();
       if (
@@ -343,26 +414,49 @@ const tools = {
         throw new DiscordToolError('Meme API returned an invalid image URL.');
       }
       const imageUrl = new URL(result.url);
-      if (imageUrl.protocol !== 'https:' || imageUrl.hostname !== 'api.memegen.link') {
-        throw new DiscordToolError('Meme API returned an unexpected image URL.');
+      if (
+        imageUrl.protocol !== 'https:' ||
+        imageUrl.hostname !== 'api.memegen.link'
+      ) {
+        throw new DiscordToolError(
+          'Meme API returned an unexpected image URL.',
+        );
       }
       const imageResponse = await fetch(imageUrl);
-      const imageType = imageResponse.headers.get('content-type')?.split(';')[0];
+      const imageType = imageResponse.headers
+        .get('content-type')
+        ?.split(';')[0];
       if (!imageResponse.ok || !imageType?.startsWith('image/')) {
-        throw new DiscordToolError('Could not download the generated meme image.');
+        throw new DiscordToolError(
+          'Could not download the generated meme image.',
+        );
       }
       const image = await imageResponse.blob();
       if (image.size === 0 || image.size > 8 * 1024 * 1024) {
-        throw new DiscordToolError('Generated meme image is empty or too large to attach.');
+        throw new DiscordToolError(
+          'Generated meme image is empty or too large to attach.',
+        );
       }
       const sent = await createMessage({
         channel: context.currentChannel,
         body: {
           ...(args.caption && { content: args.caption }),
-          allowedMentions: context.scheduled ? mentionsDisabled : { parse: ['users'], repliedUser: false },
-          files: [{ filename: 'meme.png', content: image, contentType: imageType }],
-          ...(context.callId && { nonce: await nonceForCall(context.callId), enforceNonce: true }),
-          ...(args.reply_to && { messageReference: { messageId: args.reply_to, failIfNotExists: true } }),
+          allowedMentions: context.scheduled
+            ? mentionsDisabled
+            : { parse: ['users'], repliedUser: false },
+          files: [
+            { filename: 'meme.png', content: image, contentType: imageType },
+          ],
+          ...(context.callId && {
+            nonce: await nonceForCall(context.callId),
+            enforceNonce: true,
+          }),
+          ...(args.reply_to && {
+            messageReference: {
+              messageId: args.reply_to,
+              failIfNotExists: true,
+            },
+          }),
         },
       });
       return { message_id: sent.id, image_url: imageUrl.href };
