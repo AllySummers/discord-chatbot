@@ -46,6 +46,135 @@ describe('Discord tools', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it('sends and validates native Discord component payloads', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ id: message }));
+    vi.stubGlobal('fetch', fetchMock);
+    await run('discord_send_message', {
+      content: 'Choose',
+      components: [
+        {
+          type: 1,
+          components: [{ type: 2, custom_id: 'join', label: 'Join', style: 3 }],
+        },
+        {
+          type: 1,
+          components: [
+            {
+              type: 3,
+              custom_id: 'game',
+              options: [{ label: 'Chess', value: 'chess' }],
+            },
+          ],
+        },
+      ],
+    });
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body.components).toEqual([
+      {
+        type: 1,
+        components: [
+          { type: 2, custom_id: 'cma:join', label: 'Join', style: 3 },
+        ],
+      },
+      {
+        type: 1,
+        components: [
+          {
+            type: 3,
+            custom_id: 'cma:game',
+            options: [{ label: 'Chess', value: 'chess' }],
+          },
+        ],
+      },
+    ]);
+  });
+
+  it('sends a V2 container with a nested select menu', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ id: message }));
+    vi.stubGlobal('fetch', fetchMock);
+    await run('discord_send_message', {
+      components_v2: true,
+      components: [
+        {
+          type: 17,
+          components: [
+            { type: 10, content: 'Pick someone' },
+            { type: 1, components: [{ type: 5, custom_id: 'player' }] },
+          ],
+        },
+      ],
+    });
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body.flags).toBe(32768);
+    expect(body.components[0].components[1].components[0].custom_id).toBe(
+      'cma:player',
+    );
+    expect(body.content).toBeUndefined();
+  });
+
+  it('registers a modal before sending its button', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ id: message }));
+    vi.stubGlobal('fetch', fetchMock);
+    const saveModal = vi.fn().mockResolvedValue(undefined);
+    await runDiscordTool(
+      {
+        guildId: guild,
+        currentChannel: origin,
+        triggeringMessage: trigger,
+        botId: origin,
+        saveModal,
+      },
+      'discord_send_message',
+      {
+        content: 'Tell us',
+        components: [
+          {
+            type: 1,
+            components: [
+              { type: 2, style: 1, label: 'Open', custom_id: 'form' },
+            ],
+          },
+        ],
+        modals: [
+          {
+            button_id: 'form',
+            title: 'Your answer',
+            components: [
+              {
+                type: 18,
+                label: 'Name',
+                component: { type: 4, custom_id: 'name', style: 1 },
+              },
+            ],
+          },
+        ],
+      },
+    );
+    expect(saveModal).toHaveBeenCalledOnce();
+    const [id, modal] = saveModal.mock.calls[0]!;
+    expect(modal).toMatchObject({
+      title: 'Your answer',
+      components: [{ type: 18 }],
+    });
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body.components[0].components[0].custom_id).toBe(`cma:m:${id}`);
+  });
+
+  it('rejects invalid Discord components', async () => {
+    await expect(
+      run('discord_send_message', {
+        content: 'Choose',
+        components: [{ type: 1, components: [{ type: 999 }] }],
+      }),
+    ).rejects.toThrow('Invalid Discord components');
+  });
+
   it('discovers channels and active threads in the configured server', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()

@@ -16,6 +16,13 @@ import {
   type Message,
 } from '@discordkit/client';
 import * as z from 'zod';
+// oxlint-disable-next-line import/extensions -- provisioning runs TypeScript directly
+import {
+  buildComponents,
+  componentsSchema,
+  modalsSchema,
+  type StoredModal,
+} from './components.ts';
 // oxlint-disable-next-line import/extensions -- native Node runs provisioning directly
 import { DiscordToolError } from './discordkit-rest.ts';
 
@@ -64,6 +71,7 @@ interface ToolContext {
   triggeringMessage: string;
   botId?: string;
   callId?: string;
+  saveModal?: (id: string, modal: StoredModal) => Promise<void>;
 }
 
 const messageIdSchema = z.string().regex(snowflake);
@@ -184,17 +192,38 @@ const tools = {
   discord_send_message: tool({
     description:
       'Send a message to the current channel. Supply reply_to to reply inline to a specific message in that channel.',
-    schema: z.strictObject({ content, reply_to: messageIdSchema.optional() }),
+    schema: z.strictObject({
+      content: content.optional(),
+      reply_to: messageIdSchema.optional(),
+      components: componentsSchema,
+      components_v2: z.boolean().optional(),
+      modals: modalsSchema,
+    }),
     write: true,
     execute: async (context, args) => {
       const nonce = context.callId
         ? await nonceForCall(context.callId)
         : undefined;
+      const built = await buildComponents(
+        args.components,
+        args.modals,
+        context.saveModal,
+      );
+      if (!args.content && !built?.length) {
+        throw new DiscordToolError('Provide content or components.');
+      }
+      if (args.components_v2 && args.content) {
+        throw new DiscordToolError(
+          'V2 messages use text display components instead of content.',
+        );
+      }
       const sent = await createMessage({
         channel: context.currentChannel,
         body: {
-          content: args.content,
+          ...(args.content && { content: args.content }),
           allowedMentions: mentionsDisabled,
+          ...(built && { components: built }),
+          ...(args.components_v2 && { flags: 32_768 }),
           ...(nonce && { nonce, enforceNonce: true }),
           ...(args.reply_to && {
             messageReference: {
@@ -210,13 +239,34 @@ const tools = {
   discord_edit_message: tool({
     description:
       'Correct a message previously sent by this bot in the current channel.',
-    schema: z.strictObject({ owned_message: messageIdSchema, content }),
+    schema: z.strictObject({
+      owned_message: messageIdSchema,
+      content: content.optional(),
+      components: componentsSchema,
+      components_v2: z.boolean().optional(),
+      modals: modalsSchema,
+    }),
     write: true,
     execute: async (context, args) => {
       const request = await checkOwnedMessage(context, args.owned_message);
+      const built = await buildComponents(
+        args.components,
+        args.modals,
+        context.saveModal,
+      );
+      if (args.components_v2 && args.content) {
+        throw new DiscordToolError(
+          'V2 messages use text display components instead of content.',
+        );
+      }
       await editMessage({
         ...request,
-        body: { content: args.content, allowedMentions: mentionsDisabled },
+        body: {
+          ...(args.content !== undefined && { content: args.content }),
+          allowedMentions: mentionsDisabled,
+          ...(built && { components: built }),
+          ...(args.components_v2 && { flags: 32_768 }),
+        },
       });
       return { message_id: args.owned_message };
     },

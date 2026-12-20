@@ -1,6 +1,7 @@
 import Anthropic, { NotFoundError } from '@anthropic-ai/sdk';
 import { DurableObject } from 'cloudflare:workers';
 import { createCmaClient } from './cma';
+import type { StoredModal } from './components';
 import { describeDiscordRestError } from './discord-rest';
 import { isDiscordWrite, runDiscordTool } from './discord-tools';
 import { Discord, DiscordToolError } from './discordkit-rest';
@@ -18,6 +19,7 @@ interface Job {
   started_at: number;
   typing_active: number;
   fallback_stage: number;
+  trigger_message: string | null;
 }
 
 const MAX_RUN_MS = 15 * 60 * 1000;
@@ -89,12 +91,53 @@ export class Conversation extends DurableObject<Env> {
           'ALTER TABLE jobs ADD COLUMN typing_active INTEGER NOT NULL DEFAULT 0',
         );
       }
+      if (!jobColumns.some(({ name }) => name === 'trigger_message')) {
+        ctx.storage.sql.exec(
+          'ALTER TABLE jobs ADD COLUMN trigger_message TEXT',
+        );
+      }
       if (!jobColumns.some(({ name }) => name === 'fallback_stage')) {
         ctx.storage.sql.exec(
           'ALTER TABLE jobs ADD COLUMN fallback_stage INTEGER NOT NULL DEFAULT 0',
         );
       }
     });
+  }
+
+  public async openModal(
+    id: string,
+    userId: string,
+    sourceMessageId: string,
+  ): Promise<StoredModal | undefined> {
+    const modal = await this.ctx.storage.get<StoredModal>(`modal:${id}`);
+    if (!modal) {
+      return undefined;
+    }
+    const submission = crypto.randomUUID();
+    await this.ctx.storage.put(`modal-submission:${submission}`, {
+      userId,
+      sourceMessageId,
+      action: modal.custom_id.slice(4),
+      expires: Date.now() + 15 * 60_000,
+    });
+    return { ...modal, custom_id: `cma:s:${submission}` };
+  }
+
+  public async modalSubmission(
+    id: string,
+    userId: string,
+  ): Promise<{ sourceMessageId: string; action: string } | undefined> {
+    const key = `modal-submission:${id}`;
+    const value = await this.ctx.storage.get<{
+      userId: string;
+      sourceMessageId: string;
+      action: string;
+      expires: number;
+    }>(key);
+    if (!value || value.userId !== userId || value.expires < Date.now()) {
+      return undefined;
+    }
+    return { sourceMessageId: value.sourceMessageId, action: value.action };
   }
 
   public async receiveGatewayMessage(message: ChannelMessage): Promise<void> {
@@ -174,13 +217,14 @@ export class Conversation extends DurableObject<Env> {
     sql.exec('INSERT INTO admissions VALUES (?, ?, ?)', message.id, kind, now);
     sql.exec('DELETE FROM tool_executions WHERE created_at < ?', now - 7 * DAY);
     sql.exec(
-      'INSERT INTO jobs (id, channel_id, user_id, content, phase, started_at) VALUES (?, ?, ?, ?, ?, ?)',
+      'INSERT INTO jobs (id, channel_id, user_id, content, phase, started_at, trigger_message) VALUES (?, ?, ?, ?, ?, ?, ?)',
       message.id,
       message.channelId,
       message.author.id,
       JSON.stringify(message),
       ambient ? 'ambient' : 'queued',
       now,
+      message.interactionMessageId ?? message.id,
     );
   }
 
@@ -606,8 +650,10 @@ export class Conversation extends DurableObject<Env> {
                           guildId: this.env.DISCORD_GUILD_ID,
                           botId: this.env.DISCORD_APPLICATION_ID,
                           currentChannel: job.channel_id,
-                          triggeringMessage: job.id,
+                          triggeringMessage: job.trigger_message ?? job.id,
                           callId: call.id,
+                          saveModal: (id, modal) =>
+                            this.ctx.storage.put(`modal:${id}`, modal),
                         },
                         call.name,
                         call.input,

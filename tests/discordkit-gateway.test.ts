@@ -57,9 +57,13 @@ const setup = (remaining = 1) => {
   const accept = vi
     .fn<(message: unknown) => Promise<void>>()
     .mockResolvedValue(undefined);
-  const getConversation = vi.fn<
-    (name: string) => { receiveGatewayMessage: typeof accept }
-  >(() => ({ receiveGatewayMessage: accept }));
+  const openModal = vi.fn().mockResolvedValue(undefined);
+  const modalSubmission = vi.fn().mockResolvedValue(undefined);
+  const getConversation = vi.fn(() => ({
+    receiveGatewayMessage: accept,
+    openModal,
+    modalSubmission,
+  }));
   const env = {
     DISCORD_BOT_TOKEN: 'token',
     DISCORD_GUILD_ID: guild,
@@ -90,6 +94,8 @@ const setup = (remaining = 1) => {
     work,
     accept,
     getConversation,
+    openModal,
+    modalSubmission,
     alarm: () => alarm,
   };
 };
@@ -131,6 +137,137 @@ describe('Discordkit Gateway object', () => {
     expect(alarm()).toBeNull();
     await gateway.alarm();
     expect(MockSocket.sockets).toHaveLength(1);
+  });
+
+  it('acknowledges component clicks and forwards them to the channel conversation', async () => {
+    const { gateway, work, accept } = setup();
+    await gateway.start();
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    MockSocket.sockets[0]!.receive({
+      op: 0,
+      s: 1,
+      t: 'INTERACTION_CREATE',
+      d: {
+        id: '100000000000000006',
+        token: 'interaction-token',
+        application_id: bot,
+        type: 3,
+        guild_id: guild,
+        channel_id: channel,
+        member: { user: { id: user, username: 'friend' } },
+        message: {
+          id: '100000000000000005',
+          author: { id: bot },
+          content: 'Pick a game',
+        },
+        data: { custom_id: 'cma:game', component_type: 3, values: ['chess'] },
+      },
+    });
+    await Promise.all(work);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringContaining(
+        '/interactions/100000000000000006/interaction-token/callback',
+      ),
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ type: 6 }),
+      }),
+    );
+    expect(accept).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: '100000000000000006',
+        interactionMessageId: '100000000000000005',
+        explicit: true,
+        text: expect.stringContaining('chess'),
+      }),
+    );
+    await gateway.stop();
+  });
+
+  it('opens a stored modal immediately and routes its submission', async () => {
+    const { gateway, work, accept, openModal, modalSubmission } = setup();
+    const source = '100000000000000005';
+    const key = '12345678-1234-1234-1234-123456789abc';
+    const submitted = 'abcdefab-1234-1234-1234-123456789abc';
+    openModal.mockResolvedValue({
+      custom_id: `cma:s:${submitted}`,
+      title: 'Form',
+      components: [
+        {
+          type: 18,
+          label: 'Name',
+          component: { type: 4, custom_id: 'name', style: 1 },
+        },
+      ],
+    });
+    modalSubmission.mockResolvedValue({
+      sourceMessageId: source,
+      action: 'form',
+    });
+    await gateway.start();
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    MockSocket.sockets[0]!.receive({
+      op: 0,
+      s: 1,
+      t: 'INTERACTION_CREATE',
+      d: {
+        id: '100000000000000006',
+        token: 'click-token',
+        application_id: bot,
+        type: 3,
+        guild_id: guild,
+        channel_id: channel,
+        member: { user: { id: user, username: 'friend' } },
+        message: { id: source, author: { id: bot }, content: 'Form' },
+        data: { custom_id: `cma:m:${key}`, component_type: 2 },
+      },
+    });
+    await Promise.all(work);
+    expect(openModal).toHaveBeenCalledWith(key, user, source);
+    expect(accept).not.toHaveBeenCalled();
+    const callback = JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body));
+    expect(callback).toMatchObject({
+      type: 9,
+      data: { custom_id: `cma:s:${submitted}`, title: 'Form' },
+    });
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    MockSocket.sockets[0]!.receive({
+      op: 0,
+      s: 2,
+      t: 'INTERACTION_CREATE',
+      d: {
+        id: '100000000000000007',
+        token: 'submit-token',
+        application_id: bot,
+        type: 5,
+        guild_id: guild,
+        channel_id: channel,
+        member: { user: { id: user, username: 'friend' } },
+        data: {
+          custom_id: `cma:s:${submitted}`,
+          components: [
+            {
+              type: 18,
+              component: { type: 4, custom_id: 'name', value: 'Ally' },
+            },
+          ],
+        },
+      },
+    });
+    await Promise.all(work);
+    expect(modalSubmission).toHaveBeenCalledWith(submitted, user);
+    expect(accept).toHaveBeenCalledWith(
+      expect.objectContaining({
+        interactionMessageId: source,
+        text: expect.stringContaining('Ally'),
+      }),
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toEqual({
+      type: 6,
+    });
+    await gateway.stop();
   });
 
   it('routes an addressed thread message to the thread conversation', async () => {

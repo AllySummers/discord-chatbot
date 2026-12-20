@@ -102,6 +102,7 @@ export interface ChannelMessage {
   mentions: string[];
   reply: { id: string; authorId: string | null; text: string } | null;
   explicit: boolean;
+  interactionMessageId?: string;
 }
 
 export const parseGatewayMessage = (
@@ -173,5 +174,167 @@ export const parseGatewayMessage = (
         }
       : null,
     explicit,
+  };
+};
+
+/** A component click is an explicit request tied to a bot-authored message. */
+export const parseGatewayInteraction = (
+  event: unknown,
+  env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
+): { message: ChannelMessage; token: string } | undefined => {
+  const schema = z.object({
+    type: z.literal('GATEWAY_INTERACTION_CREATE'),
+    data: z.object({
+      id: z.string(),
+      token: z.string().min(1),
+      application_id: z.string(),
+      type: z.literal(3),
+      guild_id: z.string(),
+      channel_id: z.string(),
+      member: z.object({
+        nick: z.string().nullish(),
+        user: z.object({
+          id: z.string(),
+          username: z.string().optional(),
+          global_name: z.string().nullish(),
+          bot: z.boolean().optional(),
+        }),
+      }),
+      message: z.object({
+        id: z.string(),
+        content: z.string().optional(),
+        author: z.object({ id: z.string() }),
+      }),
+      data: z.object({
+        custom_id: z.string().startsWith('cma:').max(100),
+        component_type: z.union([
+          z.literal(2),
+          z.literal(3),
+          z.literal(5),
+          z.literal(6),
+          z.literal(7),
+          z.literal(8),
+        ]),
+        values: z.array(z.string().max(100)).max(25).optional(),
+      }),
+    }),
+  });
+  const parsed = schema.safeParse(event);
+  if (!parsed.success) {
+    return;
+  }
+  const d = parsed.data.data;
+  if (
+    d.guild_id !== env.DISCORD_GUILD_ID ||
+    d.application_id !== env.DISCORD_APPLICATION_ID ||
+    d.message.author.id !== env.DISCORD_APPLICATION_ID ||
+    d.member.user.bot ||
+    ![d.id, d.guild_id, d.channel_id, d.message.id, d.member.user.id].every(
+      (id) => snowflake(id),
+    )
+  ) {
+    return;
+  }
+  return {
+    token: d.token,
+    message: {
+      id: d.id,
+      guildId: d.guild_id,
+      channelId: d.channel_id,
+      author: {
+        id: d.member.user.id,
+        name: clipped(
+          d.member.nick ?? d.member.user.global_name ?? d.member.user.username,
+          80,
+        ),
+      },
+      text: JSON.stringify({
+        component: d.data.custom_id.slice(4),
+        values: d.data.values ?? [],
+        source_message_id: d.message.id,
+        source_message: clipped(d.message.content, 1000),
+      }),
+      timestamp: new Date().toISOString(),
+      mentions: [],
+      reply: null,
+      explicit: true,
+      interactionMessageId: d.message.id,
+    },
+  };
+};
+
+export const parseModalSubmission = (
+  event: unknown,
+  env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
+):
+  | { message: ChannelMessage; token: string; submission: string }
+  | undefined => {
+  const schema = z.object({
+    type: z.literal('GATEWAY_INTERACTION_CREATE'),
+    data: z.object({
+      id: z.string(),
+      token: z.string().min(1),
+      application_id: z.string(),
+      type: z.literal(5),
+      guild_id: z.string(),
+      channel_id: z.string(),
+      member: z.object({
+        nick: z.string().nullish(),
+        user: z.object({
+          id: z.string(),
+          username: z.string().optional(),
+          global_name: z.string().nullish(),
+          bot: z.boolean().optional(),
+        }),
+      }),
+      data: z.object({
+        custom_id: z.string().regex(/^cma:s:[0-9a-f-]{36}$/),
+        components: z.array(z.unknown()).max(10),
+        resolved: z.unknown().optional(),
+      }),
+    }),
+  });
+  const result = schema.safeParse(event);
+  if (!result.success) {
+    return;
+  }
+  const d = result.data.data;
+  if (
+    d.guild_id !== env.DISCORD_GUILD_ID ||
+    d.application_id !== env.DISCORD_APPLICATION_ID ||
+    d.member.user.bot ||
+    ![d.id, d.guild_id, d.channel_id, d.member.user.id].every((id) =>
+      snowflake(id),
+    )
+  ) {
+    return;
+  }
+  const input = JSON.stringify({
+    modal_submission: d.data.components,
+    resolved: d.data.resolved,
+  });
+  if (input.length > 16_000) {
+    return;
+  }
+  return {
+    token: d.token,
+    submission: d.data.custom_id.slice(6),
+    message: {
+      id: d.id,
+      guildId: d.guild_id,
+      channelId: d.channel_id,
+      author: {
+        id: d.member.user.id,
+        name: clipped(
+          d.member.nick ?? d.member.user.global_name ?? d.member.user.username,
+          80,
+        ),
+      },
+      text: input,
+      timestamp: new Date().toISOString(),
+      mentions: [],
+      reply: null,
+      explicit: true,
+    },
   };
 };

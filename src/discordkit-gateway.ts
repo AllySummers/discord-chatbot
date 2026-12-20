@@ -1,8 +1,16 @@
+import {
+  createInteractionResponse,
+  InteractionCallbackType,
+} from '@discordkit/client';
 import { GatewayConnection } from '@discordkit/gateway';
 import { DurableObject } from 'cloudflare:workers';
 import * as z from 'zod';
 import type { Env } from './env';
-import { parseGatewayMessage } from './policy';
+import {
+  parseGatewayInteraction,
+  parseGatewayMessage,
+  parseModalSubmission,
+} from './policy';
 
 const gatewayInfo = z.object({
   url: z.url().refine((value) => new URL(value).protocol === 'wss:'),
@@ -134,6 +142,22 @@ export class DiscordkitGateway extends DurableObject<Env> {
         },
       });
       connection.onDispatch((event) => {
+        const submission = parseModalSubmission(
+          { type: `GATEWAY_${event.type}`, data: event.data },
+          this.env,
+        );
+        if (submission) {
+          this.ctx.waitUntil(this.handleModalSubmission(submission));
+          return;
+        }
+        const interaction = parseGatewayInteraction(
+          { type: `GATEWAY_${event.type}`, data: event.data },
+          this.env,
+        );
+        if (interaction) {
+          this.ctx.waitUntil(this.handleInteraction(interaction));
+          return;
+        }
         const message = parseGatewayMessage(
           { type: `GATEWAY_${event.type}`, data: event.data },
           this.env,
@@ -162,6 +186,80 @@ export class DiscordkitGateway extends DurableObject<Env> {
       this.connection = null;
     } finally {
       this.starting = false;
+    }
+  }
+
+  private async handleInteraction(
+    interaction: NonNullable<ReturnType<typeof parseGatewayInteraction>>,
+  ): Promise<void> {
+    try {
+      const action = JSON.parse(interaction.message.text) as {
+        component: string;
+      };
+      if (action.component.startsWith('m:')) {
+        const modal = await this.env.CONVERSATIONS.getByName(
+          `${interaction.message.guildId}:${interaction.message.channelId}`,
+        ).openModal(
+          action.component.slice(2),
+          interaction.message.author.id,
+          interaction.message.interactionMessageId ?? '',
+        );
+        if (!modal) {
+          throw new Error('Modal not found');
+        }
+        await createInteractionResponse(
+          {
+            interaction: interaction.message.id,
+            token: interaction.token,
+            body: { type: InteractionCallbackType.MODAL, data: modal as never },
+          },
+          { anonymous: true },
+        );
+        return;
+      }
+      await createInteractionResponse(
+        {
+          interaction: interaction.message.id,
+          token: interaction.token,
+          body: { type: InteractionCallbackType.DEFERRED_UPDATE_MESSAGE },
+        },
+        { anonymous: true },
+      );
+      await this.deliver(interaction.message);
+    } catch {
+      console.error('discord-gateway: interaction acknowledgement failed');
+    }
+  }
+
+  private async handleModalSubmission(
+    submission: NonNullable<ReturnType<typeof parseModalSubmission>>,
+  ): Promise<void> {
+    try {
+      const source = await this.env.CONVERSATIONS.getByName(
+        `${submission.message.guildId}:${submission.message.channelId}`,
+      ).modalSubmission(submission.submission, submission.message.author.id);
+      if (!source) {
+        throw new Error('Unknown modal submission');
+      }
+      submission.message.interactionMessageId = source.sourceMessageId;
+      submission.message.text = JSON.stringify({
+        ...JSON.parse(submission.message.text),
+        component: source.action,
+        source_message_id: source.sourceMessageId,
+      });
+      await createInteractionResponse(
+        {
+          interaction: submission.message.id,
+          token: submission.token,
+          body: {
+            type: InteractionCallbackType.DEFERRED_UPDATE_MESSAGE,
+          },
+        },
+        { anonymous: true },
+      );
+      await this.deliver(submission.message);
+    } catch {
+      console.error('discord-gateway: modal submission failed');
     }
   }
 

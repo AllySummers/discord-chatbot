@@ -83,6 +83,7 @@ const setup = (
     DISCORD_APPLICATION_ID: '100000000000000004',
     ...options,
   } as unknown as Env;
+  const values = new Map<string, unknown>();
   let alarm: number | null = null;
   let alarmFails = false;
   const ctx = {
@@ -92,6 +93,10 @@ const setup = (
     },
     storage: {
       sql,
+      get: async (key: string) => values.get(key),
+      put: async (key: string, value: unknown) => {
+        values.set(key, value);
+      },
       getAlarm: async () => alarm,
       setAlarm: async (at: number) => {
         if (alarmFails) {
@@ -110,6 +115,7 @@ const setup = (
   };
   return {
     db,
+    values,
     conversation,
     runTool,
     tick,
@@ -158,6 +164,28 @@ describe('Discord conversation queue', () => {
     vi.unstubAllGlobals();
     discord.clearSession();
     vi.useRealTimers();
+  });
+
+  it('binds modal submissions to the opening user and expires them', async () => {
+    const { conversation, values } = setup();
+    const modal = { custom_id: 'cma:signup', title: 'Sign up', components: [] };
+    values.set('modal:template', modal);
+    const opened = await conversation.openModal(
+      'template',
+      user,
+      '100000000000000005',
+    );
+    expect(opened?.custom_id).toMatch(/^cma:s:/);
+    const id = opened!.custom_id.slice(6);
+    expect(
+      await conversation.modalSubmission(id, '100000000000000099'),
+    ).toBeUndefined();
+    expect(await conversation.modalSubmission(id, user)).toEqual({
+      sourceMessageId: '100000000000000005',
+      action: 'signup',
+    });
+    vi.setSystemTime(Date.now() + 16 * 60_000);
+    expect(await conversation.modalSubmission(id, user)).toBeUndefined();
   });
 
   it('does not deduplicate a message before its recovery alarm is scheduled', async () => {

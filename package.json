@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@anthropic-ai/sdk": "1.23.0",
+    "@discordjs/builders": "1.15.0",
     "@discordkit/client": "4.6.0",
     "@discordkit/gateway": "1.0.4",
     "discord-api-types": "0.38.64",
