@@ -196,8 +196,9 @@ const main = async () => {
   ) {
     throw new Error('Missing provisioning configuration');
   }
+  const client = new Anthropic();
   const result = await provision(
-    new Anthropic(),
+    client,
     {
       agentId: process.env.CMA_AGENT_ID || undefined,
       environmentId: process.env.CMA_ENVIRONMENT_ID || undefined,
@@ -208,6 +209,8 @@ const main = async () => {
     },
     saveId,
   );
+  const agent = await client.beta.agents.retrieve(result.agentId);
+  saveId('CMA_AGENT_REVISION', String(agent.version));
   console.log(
     `Managed agent, environment, and shared memory store ready: ${result.agentId}, ${result.environmentId}, ${result.memoryStoreId}`,
   );

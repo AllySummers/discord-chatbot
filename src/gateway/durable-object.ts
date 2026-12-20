@@ -85,13 +85,8 @@ const GATEWAY_INTENTS = Math.trunc(1) | (1 << 9) | (1 << 15);
  * Durable Object that maintains a persistent WebSocket connection to the
  * Discord Gateway and forwards events to a webhook endpoint.
  *
- * Designed for Cloudflare Workers where discord.js and `startGatewayListener()`
- * cannot run. Replaces both with pure Cloudflare APIs (fetch with WebSocket
- * upgrade, DO storage, alarms).
- *
- * Events are forwarded as HTTP POSTs with the `x-discord-gateway-token` header,
- * matching the format that `@chat-adapter/discord`'s `handleWebhook()` expects
- * from `startGatewayListener()`.
+ * Events are forwarded as HTTP POSTs to the Worker bridge with the
+ * `x-discord-gateway-token` header.
  *
  * @example
  *   ```typescript
@@ -768,7 +763,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
       return;
     }
 
-    // Forward events the Chat SDK handles
+    // Forward supported dispatches
     if (isForwardedEventType(payload.t)) {
       await this.forwardEvent(payload.t, payload.d);
     }
@@ -945,7 +940,7 @@ export class DiscordGatewayDO<TEnv = unknown> extends DurableObject<TEnv> {
     await this.setAlarm(Date.now() + state.heartbeatIntervalMs);
   };
 
-  // -- Event forwarding (Chat SDK protocol) --------------------------------
+  // -- Event forwarding (Worker bridge) --------------------------------
 
   /**
    * Forward a Gateway event to the webhook endpoint.

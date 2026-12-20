@@ -1,27 +1,31 @@
-import Anthropic from '@anthropic-ai/sdk';
+import Anthropic, { NotFoundError } from '@anthropic-ai/sdk';
 import { DurableObject } from 'cloudflare:workers';
 import { createCmaClient } from './cma';
+import { isDiscordWrite } from './discord-tools';
 import type { Env } from './env';
+import { shouldParticipate } from './participation';
+import { channelIds, type ChannelMessage } from './policy';
 
 interface Job {
   [key: string]: string | number | null;
   id: string;
-  thread_id: string;
+  channel_id: string;
   user_id: string;
   content: string;
   phase: string;
   event_id: string | null;
   started_at: number;
-  reply: string | null;
-  attempts: number;
 }
 
 const POLL_MS = 5000;
-const TYPING_MS = 7000;
 const MAX_RUN_MS = 15 * 60 * 1000;
 const MAX_TOOL_CALLS = 10;
-const ERROR_REPLY =
-  "Sorry, I couldn't complete that request. Please try again.";
+const MAX_WRITES = 3;
+const EXPLICIT_WINDOW = 60_000;
+const AMBIENT_COOLDOWN = 60_000;
+const RECENT_WINDOW = 10 * 60_000;
+const DAY = 86_400_000;
+const BATCH_DELAY = 2000;
 
 /**
  * One object per allowed Discord channel, with one CMA session and ordered
@@ -34,9 +38,9 @@ export class Conversation extends DurableObject<Env> {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS jobs (
-        id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, user_id TEXT NOT NULL,
+        id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, user_id TEXT NOT NULL,
         content TEXT NOT NULL, phase TEXT NOT NULL, event_id TEXT,
-        started_at INTEGER NOT NULL, reply TEXT, attempts INTEGER NOT NULL DEFAULT 0
+        started_at INTEGER NOT NULL
       )`);
       ctx.storage.sql.exec(
         'CREATE TABLE IF NOT EXISTS conversation (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, memory_store_id TEXT)',
@@ -47,6 +51,15 @@ export class Conversation extends DurableObject<Env> {
       ctx.storage.sql.exec(
         'CREATE TABLE IF NOT EXISTS seen_messages (id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)',
       );
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS recent_messages (
+        id TEXT PRIMARY KEY, received_at INTEGER NOT NULL, message TEXT NOT NULL
+      )`);
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS admissions (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, received_at INTEGER NOT NULL
+      )`);
+      ctx.storage.sql.exec(
+        'CREATE TABLE IF NOT EXISTS participation (id INTEGER PRIMARY KEY, last_write INTEGER NOT NULL)',
+      );
       const columns = ctx.storage.sql
         .exec<{ name: string }>('PRAGMA table_info(conversation)')
         .toArray();
@@ -55,63 +68,113 @@ export class Conversation extends DurableObject<Env> {
           'ALTER TABLE conversation ADD COLUMN memory_store_id TEXT',
         );
       }
+      if (!columns.some((column) => column.name === 'agent_revision')) {
+        ctx.storage.sql.exec(
+          'ALTER TABLE conversation ADD COLUMN agent_revision TEXT',
+        );
+      }
+      const jobColumns = ctx.storage.sql
+        .exec<{ name: string }>('PRAGMA table_info(jobs)')
+        .toArray();
+      if (jobColumns.some(({ name }) => name === 'thread_id')) {
+        // Legacy jobs use SDK thread IDs and may contain implicit output.
+        ctx.storage.sql.exec('DELETE FROM jobs');
+        ctx.storage.sql.exec(
+          'ALTER TABLE jobs RENAME COLUMN thread_id TO channel_id',
+        );
+      }
     });
   }
 
-  public async enqueue(
-    id: string,
-    threadId: string,
-    userId: string,
-    content: string,
-  ): Promise<void> {
-    if (
-      !id ||
-      !threadId ||
-      !userId ||
-      !content.trim() ||
-      content.length > 8000
-    ) {
-      throw new Error('Invalid message');
-    }
+  public async accept(message: ChannelMessage): Promise<void> {
     const { sql } = this.ctx.storage;
-    // Retain retry records after jobs complete, but bound their lifetime.
-    sql.exec(
-      'DELETE FROM tool_executions WHERE created_at < ?',
-      Date.now() - 7 * 24 * 60 * 60 * 1000,
-    );
-    sql.exec(
-      'DELETE FROM seen_messages WHERE seen_at < ?',
-      Date.now() - 7 * 24 * 60 * 60 * 1000,
-    );
+    const now = Date.now();
+    if (
+      message.guildId !== this.env.DISCORD_GUILD_ID ||
+      !channelIds(this.env.DISCORD_CHANNEL_IDS).includes(message.channelId)
+    ) {
+      return;
+    }
+    sql.exec('DELETE FROM seen_messages WHERE seen_at < ?', now - 7 * DAY);
     if (
       sql
-        .exec<{ id: string }>('SELECT id FROM seen_messages WHERE id = ?', id)
+        .exec('SELECT id FROM seen_messages WHERE id = ?', message.id)
         .toArray().length
     ) {
       return;
     }
-    const { count } = sql
-      .exec<{ count: number }>('SELECT count(*) AS count FROM jobs')
-      .one();
-    if (count >= 10) {
-      throw new Error('Conversation queue is full');
+    sql.exec('INSERT INTO seen_messages VALUES (?, ?)', message.id, now);
+    this.recordRecent(message, now);
+    const ambient = !message.explicit;
+    if (
+      ambient &&
+      !channelIds(this.env.DISCORD_AMBIENT_CHANNEL_IDS).includes(
+        message.channelId,
+      )
+    ) {
+      return;
     }
+    sql.exec('DELETE FROM admissions WHERE received_at <= ?', now - DAY);
+    const kind = ambient ? 'ambient' : 'explicit';
+    const window = ambient ? AMBIENT_COOLDOWN : EXPLICIT_WINDOW;
+    const recent = sql
+      .exec<{ count: number }>(
+        'SELECT count(*) AS count FROM admissions WHERE kind = ? AND received_at > ?',
+        kind,
+        now - window,
+      )
+      .one().count;
+    const daily = sql
+      .exec<{ count: number }>(
+        'SELECT count(*) AS count FROM admissions WHERE kind = ?',
+        kind,
+      )
+      .one().count;
+    const queued = sql
+      .exec<{ count: number }>('SELECT count(*) AS count FROM jobs')
+      .one().count;
+    if (
+      recent >= (ambient ? 1 : 6) ||
+      daily >= (ambient ? 30 : 300) ||
+      queued >= (ambient ? 1 : 10)
+    ) {
+      console.info('discord: skipped message', {
+        reason: 'admission limit',
+        kind,
+      });
+      return;
+    }
+    sql.exec('INSERT INTO admissions VALUES (?, ?, ?)', message.id, kind, now);
+    sql.exec('DELETE FROM tool_executions WHERE created_at < ?', now - 7 * DAY);
     sql.exec(
-      "INSERT OR IGNORE INTO jobs (id, thread_id, user_id, content, phase, started_at) VALUES (?, ?, ?, ?, 'queued', ?)",
-      id,
-      threadId,
-      userId,
-      content,
-      Date.now(),
-    );
-    sql.exec(
-      'INSERT OR IGNORE INTO seen_messages (id, seen_at) VALUES (?, ?)',
-      id,
-      Date.now(),
+      'INSERT INTO jobs (id, channel_id, user_id, content, phase, started_at) VALUES (?, ?, ?, ?, ?, ?)',
+      message.id,
+      message.channelId,
+      message.author.id,
+      JSON.stringify(message),
+      ambient ? 'ambient' : 'queued',
+      now,
     );
     if (!(await this.ctx.storage.getAlarm())) {
-      await this.ctx.storage.setAlarm(Date.now() + 1000);
+      await this.ctx.storage.setAlarm(now + (ambient ? BATCH_DELAY : 1000));
     }
+  }
+
+  private recordRecent(message: ChannelMessage, now: number): void {
+    const { sql } = this.ctx.storage;
+    sql.exec(
+      'DELETE FROM recent_messages WHERE received_at < ?',
+      now - RECENT_WINDOW,
+    );
+    sql.exec(
+      'INSERT OR IGNORE INTO recent_messages VALUES (?, ?, ?)',
+      message.id,
+      now,
+      JSON.stringify(message),
+    );
+    sql.exec(
+      'DELETE FROM recent_messages WHERE id IN (SELECT id FROM recent_messages ORDER BY rowid DESC LIMIT -1 OFFSET 20)',
+    );
   }
 
   public async alarm(): Promise<void> {
@@ -148,19 +211,15 @@ export class Conversation extends DurableObject<Env> {
       if (deleted) {
         this.ctx.storage.sql.exec('DELETE FROM conversation');
         if (job?.phase === 'waiting') {
-          this.saveReply(job.id, ERROR_REPLY);
+          this.finish(job.id);
         }
       } else if (job?.phase === 'waiting') {
-        await this.checkReply(job, sessionId);
+        await this.checkTurn(job, sessionId);
       }
       return true;
     } finally {
       try {
-        if (this.nextJob()?.phase === 'reply') {
-          await this.ctx.storage.setAlarm(Date.now());
-        } else {
-          await this.scheduleNext();
-        }
+        await this.scheduleNext();
       } finally {
         this.busy = false;
       }
@@ -175,11 +234,19 @@ export class Conversation extends DurableObject<Env> {
   }
 
   private currentSession():
-    | { session_id: string; memory_store_id: string | null }
+    | {
+        session_id: string;
+        memory_store_id: string | null;
+        agent_revision: string | null;
+      }
     | undefined {
     const [session] = this.ctx.storage.sql
-      .exec<{ session_id: string; memory_store_id: string | null }>(
-        'SELECT session_id, memory_store_id FROM conversation WHERE id = 1',
+      .exec<{
+        session_id: string;
+        memory_store_id: string | null;
+        agent_revision: string | null;
+      }>(
+        'SELECT session_id, memory_store_id, agent_revision FROM conversation WHERE id = 1',
       )
       .toArray();
     return session;
@@ -192,18 +259,12 @@ export class Conversation extends DurableObject<Env> {
     }
     const now = Date.now();
     const when =
-      this.env.ANTHROPIC_WEBHOOK_SIGNING_KEY && job.phase === 'waiting'
-        ? Math.max(now, Math.min(now + TYPING_MS, job.started_at + MAX_RUN_MS))
-        : now + POLL_MS;
+      job.phase === 'waiting'
+        ? Math.min(now + POLL_MS, job.started_at + MAX_RUN_MS)
+        : job.phase === 'ambient'
+          ? Math.max(now, job.started_at + BATCH_DELAY)
+          : now + 1000;
     await this.ctx.storage.setAlarm(when);
-  }
-
-  private async showTyping(threadId: string): Promise<void> {
-    try {
-      await this.env.INGRESS.getByName('default').startTyping(threadId);
-    } catch {
-      console.warn('discord: failed to show typing indicator');
-    }
   }
 
   private processNext = async (): Promise<void> => {
@@ -212,56 +273,111 @@ export class Conversation extends DurableObject<Env> {
     if (!job) {
       return;
     }
-    const client = new Anthropic({
-      apiKey: this.env.ANTHROPIC_API_KEY,
-      maxRetries: 0,
-    });
-    const cma = createCmaClient(client, {
-      agentId: this.env.CMA_AGENT_ID,
-      environmentId: this.env.CMA_ENVIRONMENT_ID,
-      memoryStoreId: this.env.CMA_MEMORY_STORE_ID,
-      maxCostCents: 25,
-    });
 
-    if (job.phase === 'reply') {
-      try {
-        await this.env.INGRESS.getByName('default').postReply(
-          job.thread_id,
-          job.id,
-          job.reply ?? ERROR_REPLY,
-        );
-        sql.exec('DELETE FROM jobs WHERE id = ?', job.id);
-      } catch {
-        sql.exec(
-          'UPDATE jobs SET attempts = attempts + 1 WHERE id = ?',
-          job.id,
-        );
-        if (job.attempts >= 2) {
-          console.error('cma: failed to post reply');
-          sql.exec('DELETE FROM jobs WHERE id = ?', job.id);
-        }
+    if (
+      job.phase === 'creating' ||
+      job.phase === 'submitting' ||
+      job.phase === 'classifying'
+    ) {
+      if (job.phase !== 'classifying') {
+        sql.exec('DELETE FROM conversation');
       }
-      return;
-    }
-
-    // An interrupted API submission has an ambiguous outcome. Avoid submitting twice.
-    if (job.phase === 'creating' || job.phase === 'submitting') {
-      sql.exec('DELETE FROM conversation');
-      sql.exec(
-        "UPDATE jobs SET phase = 'reply', reply = ? WHERE id = ?",
-        ERROR_REPLY,
-        job.id,
-      );
+      this.finish(job.id);
       return;
     }
 
     const currentSession = this.currentSession();
     let sessionId: string | undefined = currentSession?.session_id;
-    if (job.phase === 'queued') {
-      await this.showTyping(job.thread_id);
+    if (job.phase === 'queued' || job.phase === 'ambient') {
+      const incoming = JSON.parse(job.content) as ChannelMessage;
+      if (
+        !channelIds(this.env.DISCORD_CHANNEL_IDS).includes(
+          incoming.channelId,
+        ) ||
+        incoming.guildId !== this.env.DISCORD_GUILD_ID ||
+        Date.now() - job.started_at >= MAX_RUN_MS
+      ) {
+        this.finish(job.id);
+        return;
+      }
+      const ambient = job.phase === 'ambient';
+      if (ambient && Date.now() < job.started_at + BATCH_DELAY) {
+        return;
+      }
+      const recent = sql
+        .exec<{ message: string }>(
+          'SELECT message FROM recent_messages WHERE id != ? AND received_at >= ? ORDER BY rowid DESC LIMIT 4',
+          job.id,
+          Date.now() - RECENT_WINDOW,
+        )
+        .toArray()
+        .toReversed()
+        .map(({ message }) => {
+          const entry = JSON.parse(message) as ChannelMessage;
+          return {
+            ...entry,
+            text: entry.text.slice(0, 300),
+            mentions: entry.mentions.slice(0, 4),
+            reply: entry.reply && { ...entry.reply, text: '' },
+          };
+        });
+      const last = sql
+        .exec<{ last_write: number }>(
+          'SELECT last_write FROM participation WHERE id = 1',
+        )
+        .toArray()[0]?.last_write;
+      const context = {
+        incoming,
+        recent,
+        lastParticipation: last ? new Date(last).toISOString() : null,
+      };
+      while (recent.length && JSON.stringify(context).length > 16_000) {
+        recent.shift();
+      }
+      if (ambient) {
+        // An interrupted classifier attempt is dropped rather than billed twice.
+        sql.exec("UPDATE jobs SET phase = 'classifying' WHERE id = ?", job.id);
+        const eligible =
+          channelIds(this.env.DISCORD_AMBIENT_CHANNEL_IDS).includes(
+            incoming.channelId,
+          ) &&
+          (!last || Date.now() - last >= 2 * AMBIENT_COOLDOWN);
+        if (
+          !eligible ||
+          !(await shouldParticipate(
+            this.env.ANTHROPIC_API_KEY,
+            this.env.ANTHROPIC_CLASSIFIER_MODEL ?? '',
+            context,
+          ))
+        ) {
+          this.finish(job.id);
+          return;
+        }
+      }
+      const client = new Anthropic({
+        apiKey: this.env.ANTHROPIC_API_KEY,
+        maxRetries: 0,
+        timeout: 15_000,
+      });
+      const cma = createCmaClient(client, {
+        agentId: this.env.CMA_AGENT_ID,
+        agentVersion: this.env.CMA_AGENT_REVISION
+          ? Number(this.env.CMA_AGENT_REVISION)
+          : undefined,
+        environmentId: this.env.CMA_ENVIRONMENT_ID,
+        memoryStoreId: this.env.CMA_MEMORY_STORE_ID,
+        maxCostCents: 25,
+      });
+
+      const revision = JSON.stringify([
+        2,
+        this.env.CMA_AGENT_ID,
+        this.env.CMA_AGENT_REVISION ?? '',
+      ]);
       if (
         sessionId &&
-        currentSession?.memory_store_id !== this.env.CMA_MEMORY_STORE_ID
+        (currentSession?.memory_store_id !== this.env.CMA_MEMORY_STORE_ID ||
+          currentSession.agent_revision !== revision)
       ) {
         sql.exec('DELETE FROM conversation');
         sessionId = undefined;
@@ -271,9 +387,10 @@ export class Conversation extends DurableObject<Env> {
         const session = await cma.createSession();
         sessionId = session.id;
         sql.exec(
-          'INSERT OR REPLACE INTO conversation (id, session_id, memory_store_id) VALUES (1, ?, ?)',
+          'INSERT OR REPLACE INTO conversation (id, session_id, memory_store_id, agent_revision) VALUES (1, ?, ?, ?)',
           sessionId,
           this.env.CMA_MEMORY_STORE_ID,
+          revision,
         );
       }
       sql.exec(
@@ -281,7 +398,11 @@ export class Conversation extends DurableObject<Env> {
         Date.now(),
         job.id,
       );
-      const sent = await cma.sendMessage(sessionId, job.user_id, job.content);
+      const sent = await cma.sendMessage(
+        sessionId,
+        job.user_id,
+        JSON.stringify(context),
+      );
       const eventId = sent.data?.find(
         (event) => event.type === 'user.message',
       )?.id;
@@ -298,47 +419,50 @@ export class Conversation extends DurableObject<Env> {
 
     if (!sessionId || !job.event_id) {
       sql.exec('DELETE FROM conversation');
-      this.saveReply(job.id, ERROR_REPLY);
+      this.finish(job.id);
       return;
     }
     const expired = Date.now() >= job.started_at + MAX_RUN_MS;
-    if (expired || !this.env.ANTHROPIC_WEBHOOK_SIGNING_KEY) {
+    if (
+      expired ||
+      !this.env.ANTHROPIC_WEBHOOK_SIGNING_KEY ||
+      Date.now() - job.started_at >= 30_000
+    ) {
       try {
-        if (await this.checkReply(job, sessionId)) {
+        if (await this.checkTurn(job, sessionId)) {
           return;
         }
       } catch (error) {
         if (!expired) {
           throw error;
         }
-        console.error('cma: final reply check failed');
+        console.error('cma: final turn check failed');
       }
     }
     if (expired) {
       sql.exec('DELETE FROM conversation');
-      this.saveReply(job.id, ERROR_REPLY);
-      return;
+      this.finish(job.id);
     }
-    await this.showTyping(job.thread_id);
   };
 
-  private async checkReply(job: Job, sessionId: string): Promise<boolean> {
+  private async checkTurn(job: Job, sessionId: string): Promise<boolean> {
     try {
-      return await this.readReply(job, sessionId);
+      return await this.readTurn(job, sessionId);
     } catch (error) {
-      if (!(error instanceof Anthropic.NotFoundError)) {
+      if (!(error instanceof NotFoundError)) {
         throw error;
       }
       this.ctx.storage.sql.exec('DELETE FROM conversation');
-      this.saveReply(job.id, ERROR_REPLY);
+      this.finish(job.id);
       return true;
     }
   }
 
-  private async readReply(job: Job, sessionId: string): Promise<boolean> {
+  private async readTurn(job: Job, sessionId: string): Promise<boolean> {
     const client = new Anthropic({
       apiKey: this.env.ANTHROPIC_API_KEY,
       maxRetries: 0,
+      timeout: 15_000,
     });
     const events: Anthropic.Beta.Sessions.BetaManagedAgentsSessionEvent[] = [];
     for await (const event of client.beta.sessions.events.list(sessionId, {
@@ -354,7 +478,7 @@ export class Conversation extends DurableObject<Env> {
     if (marker === -1) {
       return false;
     }
-    const turn = events.slice(0, marker).reverse();
+    const turn = events.slice(0, marker).toReversed();
     let finish = turn.length - 1;
     while (
       finish >= 0 &&
@@ -391,6 +515,9 @@ export class Conversation extends DurableObject<Env> {
           unanswered.length === pending.size &&
           calls.length <= MAX_TOOL_CALLS
         ) {
+          const writeIds = calls
+            .filter(({ name }) => isDiscordWrite(name))
+            .map(({ id }) => id);
           for (const call of unanswered) {
             if (Date.now() >= job.started_at + MAX_RUN_MS) {
               return false;
@@ -403,7 +530,12 @@ export class Conversation extends DurableObject<Env> {
               )
               .toArray();
             let result: { content: string; isError: boolean };
-            if (execution) {
+            if (writeIds.indexOf(call.id) >= MAX_WRITES) {
+              result = {
+                content: 'This turn has used its Discord write budget.',
+                isError: true,
+              };
+            } else if (execution) {
               // A missing result means the Worker stopped during an ambiguous RPC.
               // Never replay a Discord action that may already have succeeded.
               result = execution.result
@@ -423,7 +555,19 @@ export class Conversation extends DurableObject<Env> {
                 // oxlint-disable-next-line eslint/no-await-in-loop
                 result = await this.env.INGRESS.getByName(
                   'default',
-                ).runDiscordTool(job.thread_id, job.id, call.name, call.input);
+                ).runDiscordTool({
+                  channelId: job.channel_id,
+                  messageId: job.id,
+                  name: call.name,
+                  input: call.input,
+                  callId: call.id,
+                });
+                if (!result.isError && isDiscordWrite(call.name)) {
+                  sql.exec(
+                    'INSERT OR REPLACE INTO participation VALUES (1, ?)',
+                    Date.now(),
+                  );
+                }
               } catch {
                 console.error('discord: tool handler RPC failed');
                 result = {
@@ -439,7 +583,9 @@ export class Conversation extends DurableObject<Env> {
               );
             }
             if (result.isError) {
-              console.warn('discord: tool request rejected');
+              console.warn('discord: tool request rejected', {
+                name: call.name,
+              });
             }
             // oxlint-disable-next-line eslint/no-await-in-loop
             await client.beta.sessions.events.send(sessionId, {
@@ -458,39 +604,30 @@ export class Conversation extends DurableObject<Env> {
         console.warn('cma: unsupported tool pause or tool call limit reached');
       }
       this.ctx.storage.sql.exec('DELETE FROM conversation');
-      this.saveReply(job.id, ERROR_REPLY);
+      this.finish(job.id);
       return true;
     }
     if (final.type === 'session.status_terminated') {
       this.ctx.storage.sql.exec('DELETE FROM conversation');
     }
-    const text =
-      final.type === 'session.status_idle' &&
-      final.stop_reason.type === 'end_turn'
-        ? turn
-            .slice(0, finish)
-            .flatMap((event) =>
-              event.type === 'agent.message'
-                ? event.content
-                    .filter((block) => block.type === 'text')
-                    .map((block) => block.text)
-                : [],
-            )
-            .join('\n')
-            .trim()
-        : '';
-    const reply = text
-      ? text.replaceAll('@', '@\u200B').slice(0, 1800)
-      : ERROR_REPLY;
-    this.saveReply(job.id, reply);
+    const usage = turn
+      .filter((event) => event.type === 'span.model_request_end')
+      .reduce(
+        (total, event) => ({
+          inputTokens: total.inputTokens + event.model_usage.input_tokens,
+          outputTokens: total.outputTokens + event.model_usage.output_tokens,
+        }),
+        { inputTokens: 0, outputTokens: 0 },
+      );
+    console.info('cma: turn completed', {
+      elapsedMs: Date.now() - job.started_at,
+      ...usage,
+    });
+    this.finish(job.id);
     return true;
   }
 
-  private saveReply(jobId: string, reply: string): void {
-    this.ctx.storage.sql.exec(
-      "UPDATE jobs SET phase = 'reply', reply = ? WHERE id = ?",
-      reply,
-      jobId,
-    );
+  private finish(jobId: string): void {
+    this.ctx.storage.sql.exec('DELETE FROM jobs WHERE id = ?', jobId);
   }
 }

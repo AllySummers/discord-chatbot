@@ -5,10 +5,7 @@
   "type": "module",
   "dependencies": {
     "@anthropic-ai/sdk": "1.23.0",
-    "@chat-adapter/discord": "4.49.0",
     "@discordjs/rest": "2.6.3",
-    "agents": "0.37.1",
-    "chat": "4.49.0",
     "discord-api-types": "0.38.64",
     "hono": "5.0.3",
     "zod": "4.6.6"

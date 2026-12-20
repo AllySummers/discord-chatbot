@@ -2,6 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 
 export interface CmaSettings {
   agentId: string;
+  agentVersion?: number;
   environmentId: string;
   memoryStoreId: string;
   /** Maximum session spend in USD cents, expressed as an integer. */
@@ -10,8 +11,9 @@ export interface CmaSettings {
 }
 
 const userEvent = (userId: string, text: string) => {
-  if (!userId || !text.trim() || text.length > 8000)
-    {throw new Error('Invalid message input');}
+  if (!userId || !text.trim() || text.length > 16_000) {
+    throw new Error('Invalid message input');
+  }
   return {
     type: 'user.message' as const,
     content: [
@@ -30,6 +32,9 @@ const userEvent = (userId: string, text: string) => {
 export const createCmaClient = (client: Anthropic, settings: CmaSettings) => {
   if (
     !settings.agentId ||
+    (settings.agentVersion !== undefined &&
+      (!Number.isSafeInteger(settings.agentVersion) ||
+        settings.agentVersion < 1)) ||
     !settings.environmentId ||
     !settings.memoryStoreId ||
     !Number.isSafeInteger(settings.maxCostCents) ||
@@ -43,7 +48,13 @@ export const createCmaClient = (client: Anthropic, settings: CmaSettings) => {
   return {
     createSession: async () =>
       client.beta.sessions.create({
-        agent: settings.agentId,
+        agent: settings.agentVersion
+          ? {
+              type: 'agent',
+              id: settings.agentId,
+              version: settings.agentVersion,
+            }
+          : settings.agentId,
         environment_id: settings.environmentId,
         budget: {
           type: 'limit',
@@ -64,7 +75,9 @@ export const createCmaClient = (client: Anthropic, settings: CmaSettings) => {
         ...workspace,
       }),
     sendMessage: async (sessionId: string, userId: string, text: string) => {
-      if (!sessionId) {throw new Error('Missing managed-agent session');}
+      if (!sessionId) {
+        throw new Error('Missing managed-agent session');
+      }
       return client.beta.sessions.events.send(sessionId, {
         events: [userEvent(userId, text)],
         ...workspace,

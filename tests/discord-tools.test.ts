@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RateLimitError } from '@discordjs/rest';
 import { createDiscordRest } from '../src/discord-rest';
 import { runDiscordTool } from '../src/discord-tools';
 
@@ -26,7 +27,13 @@ const entry = {
 const run = (name: string, args: object) =>
   runDiscordTool(
     createDiscordRest('token'),
-    { guildId: guild, currentChannel: origin, triggeringMessage: trigger },
+    {
+      guildId: guild,
+      currentChannel: origin,
+      triggeringMessage: trigger,
+      botId: origin,
+      callId: 'test-call',
+    },
     name,
     args,
   );
@@ -48,6 +55,89 @@ describe('Discord tools', () => {
       content: 'Hello',
       allowed_mentions: { parse: [] },
     });
+  });
+
+  it('posts inline with mention notifications disabled and a stable nonce', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ id: message }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      run('discord_send_message', {
+        content: 'Hello @everyone',
+        reply_to: trigger,
+      }),
+    ).resolves.toEqual({ message_id: message });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      `https://discord.com/api/v10/channels/${origin}/messages`,
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      content: 'Hello @everyone',
+      message_reference: { message_id: trigger, fail_if_not_exists: true },
+      allowed_mentions: { parse: [], replied_user: false },
+      nonce: expect.stringMatching(/^[a-f0-9]{24}$/),
+      enforce_nonce: true,
+    });
+    await expect(
+      run('discord_send_message', { content: 'Hi', channel: target }),
+    ).rejects.toThrow('Unrecognized key');
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      name: 'discord_edit_message',
+      input: { owned_message: message, content: 'Corrected' },
+    },
+    { name: 'discord_delete_message', input: { owned_message: message } },
+  ])(
+    'refuses $name on messages from another author',
+    async ({ name, input }) => {
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json({
+            ...entry,
+            author: { id: target },
+            channel_id: origin,
+          }),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+      await expect(run(name, input)).rejects.toThrow('own messages');
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('removes the bot’s own reaction and no other user’s', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await run('discord_remove_reaction', {
+      emoji: '👍',
+      target_message: message,
+    });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      `https://discord.com/api/v10/channels/${origin}/messages/${message}/reactions/%F0%9F%91%8D/@me`,
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+  });
+
+  it('returns a rate-limit error without retrying a long Discord backoff', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json(
+          { retry_after: 30 },
+          { status: 429, headers: { 'retry-after': '30' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      run('discord_send_message', { content: 'Hi' }),
+    ).rejects.toBeInstanceOf(RateLimitError);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it.each([

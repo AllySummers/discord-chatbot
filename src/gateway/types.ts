@@ -51,7 +51,7 @@ export interface GatewayCredentials {
   /** Discord bot token */
   botToken: string;
 
-  /** URL to forward Gateway events to (your Chat SDK webhook endpoint) */
+  /** URL to forward Gateway events to (your Worker bridge endpoint) */
   webhookUrl: string;
 
   /** Independent secret used to authenticate the forwarding endpoint. */
@@ -196,9 +196,9 @@ export interface GatewayInvalidSession {
   d: boolean; // true = resumable
 }
 
-// -- Chat SDK forwarding types ---------------------------------------------
+// -- Worker bridge forwarding types ---------------------------------------------
 
-/** Event format expected by the Chat SDK's Discord adapter webhook handler */
+/** Event envelope accepted by the Worker bridge */
 export interface ForwardedGatewayEvent {
   type: `GATEWAY_${string}`;
   timestamp: number;
@@ -206,13 +206,9 @@ export interface ForwardedGatewayEvent {
 }
 
 /**
- * Discord Gateway dispatch event types that the Chat SDK handles. Only these
- * events are forwarded to the webhook endpoint.
+ * Supported Discord Gateway dispatch event types. Only these events are
+ * forwarded to the webhook endpoint.
  */
-export const FORWARDED_EVENT_TYPES = [
-  'MESSAGE_CREATE',
-  'MESSAGE_REACTION_ADD',
-  'MESSAGE_REACTION_REMOVE',
-] as const;
+export const FORWARDED_EVENT_TYPES = ['MESSAGE_CREATE'] as const;
 
 export type ForwardedEventType = (typeof FORWARDED_EVENT_TYPES)[number];

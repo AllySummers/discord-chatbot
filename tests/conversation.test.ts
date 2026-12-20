@@ -1,16 +1,21 @@
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Conversation } from '../src/conversation';
 import type { Env } from '../src/env';
+import type { ChannelMessage } from '../src/policy';
 
 const mocks = vi.hoisted(() => ({
-  create: vi.fn(async () => ({ id: 'session' })),
-  send: vi.fn(async () => ({ data: [{ type: 'user.message', id: 'input' }] })),
-  list: vi.fn(),
+  create: vi.fn<() => Promise<{ id: string }>>(),
+  send: vi.fn<(session: string, input: unknown) => Promise<unknown>>(),
+  list: vi.fn<() => AsyncIterable<unknown>>(),
+  classify: vi.fn<(request: unknown) => Promise<unknown>>(),
 }));
-// oxlint-disable-next-line vitest/prefer-import-in-mock -- The double only implements session events.
+
+// oxlint-disable-next-line vitest/prefer-import-in-mock -- Only use the SDK surface exercised by the worker.
 vi.mock('@anthropic-ai/sdk', () => ({
+  NotFoundError: class extends Error {},
   default: class {
-    public static NotFoundError = class extends Error {};
+    public messages = { create: mocks.classify };
     public beta = {
       sessions: {
         create: mocks.create,
@@ -20,41 +25,50 @@ vi.mock('@anthropic-ai/sdk', () => ({
   },
 }));
 
-import { Conversation } from '../src/conversation';
+const channel = '100000000000000001';
+const guild = '100000000000000002';
+const user = '100000000000000003';
+const now = 1_800_000_000_000;
+const incoming = (id: string, explicit = true): ChannelMessage => ({
+  id,
+  guildId: guild,
+  channelId: channel,
+  author: { id: user, name: 'Friend' },
+  text: 'Could someone help?',
+  explicit,
+  mentions: [],
+  reply: null,
+  timestamp: new Date(now).toISOString(),
+});
 
-const setup = (legacySession = false, signingKey?: string) => {
-  const db = new DatabaseSync(':memory:');
-  if (legacySession) {
-    db.exec(
-      'CREATE TABLE conversation (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL)',
-    );
-    db.prepare('INSERT INTO conversation (id, session_id) VALUES (1, ?)').run(
-      'legacy-session',
-    );
-  }
+const setup = (
+  options: Partial<Env> = {},
+  db = new DatabaseSync(':memory:'),
+) => {
   const sql = {
     exec: (query: string, ...params: Array<string | number | null>) => {
       const rows = db.prepare(query).all(...params);
       return { toArray: () => rows, one: () => rows[0] };
     },
   };
-  const postReply = vi.fn(async () => {
-    /* empty */
-  });
-  const startTyping = vi
-    .fn<(threadId: string) => Promise<void>>()
-    .mockResolvedValue(undefined);
-  const runDiscordTool = vi.fn(async () => ({
-    content: '{"name":"general"}',
-    isError: false,
-  }));
+  const runTool = vi
+    .fn<
+      (call: {
+        callId: string;
+      }) => Promise<{ content: string; isError: boolean }>
+    >()
+    .mockResolvedValue({ content: '{"message_id":"sent"}', isError: false });
   const env = {
+    DISCORD_GUILD_ID: guild,
+    DISCORD_CHANNEL_IDS: channel,
+    DISCORD_AMBIENT_CHANNEL_IDS: channel,
     ANTHROPIC_API_KEY: 'key',
-    ANTHROPIC_WEBHOOK_SIGNING_KEY: signingKey,
+    ANTHROPIC_CLASSIFIER_MODEL: 'test-haiku',
     CMA_AGENT_ID: 'agent',
     CMA_ENVIRONMENT_ID: 'env',
     CMA_MEMORY_STORE_ID: 'shared-store',
-    INGRESS: { getByName: () => ({ postReply, startTyping, runDiscordTool }) },
+    INGRESS: { getByName: () => ({ runDiscordTool: runTool }) },
+    ...options,
   } as unknown as Env;
   let alarm: number | null = null;
   const ctx = {
@@ -62,400 +76,258 @@ const setup = (legacySession = false, signingKey?: string) => {
     storage: {
       sql,
       getAlarm: async () => alarm,
-      setAlarm: async (value: number) => {
-        alarm = value;
+      setAlarm: async (at: number) => {
+        alarm = at;
       },
     },
   } as unknown as DurableObjectState;
-  return {
-    conversation: new Conversation(ctx, env),
-    db,
-    postReply,
-    startTyping,
-    runDiscordTool,
+  const conversation = new Conversation(ctx, env);
+  const tick = async (after = 0) => {
+    vi.setSystemTime(Date.now() + after);
+    alarm = null;
+    await conversation.alarm();
   };
+  return { db, conversation, runTool, tick };
 };
 
-const pauseForChannelLookup = async function* pauseForChannelLookup() {
-  yield {
-    id: 'pause',
-    type: 'session.status_idle',
-    stop_reason: { type: 'requires_action', event_ids: ['call'] },
+const events = (...entries: unknown[]) =>
+  async function* sequence() {
+    yield* entries;
+    yield { id: 'input', type: 'user.message' };
   };
-  yield {
-    id: 'call',
-    type: 'agent.custom_tool_use',
-    name: 'discord_get_channel',
-    input: {},
-  };
-  yield { id: 'input', type: 'user.message' };
+const ended = {
+  id: 'end',
+  type: 'session.status_idle',
+  stop_reason: { type: 'end_turn' },
 };
+const decision = (text: string) => ({
+  content: [{ type: 'text', text }],
+  stop_reason: 'end_turn',
+  usage: { input_tokens: 60, output_tokens: 10 },
+});
+const pause = (ids: string[]) => ({
+  id: 'pause',
+  type: 'session.status_idle',
+  stop_reason: { type: 'requires_action', event_ids: ids },
+});
+const tool = (id: string, name = 'discord_add_reaction') => ({
+  id,
+  name,
+  type: 'agent.custom_tool_use',
+  input: { emoji: '👍' },
+});
 
-describe('durable CMA conversation', () => {
+describe('Discord conversation queue', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    mocks.create.mockResolvedValue({ id: 'session' });
+    mocks.send.mockResolvedValue({
+      data: [{ id: 'input', type: 'user.message' }],
+    });
+    mocks.list.mockImplementation(events(ended));
+  });
   afterEach(() => {
-    vi.clearAllMocks();
-    vi.restoreAllMocks();
-    mocks.list.mockReset();
+    vi.resetAllMocks();
+    vi.useRealTimers();
   });
 
-  it('answers a webhook tool pause once and posts only after the resumed turn ends', async () => {
-    const answered = async function* () {
-      yield {
-        id: 'result',
-        type: 'user.custom_tool_result',
-        custom_tool_use_id: 'call',
-      };
-      yield {
-        id: 'pause',
-        type: 'session.status_idle',
-        stop_reason: { type: 'requires_action', event_ids: ['call'] },
-      };
-      yield {
-        id: 'call',
-        type: 'agent.custom_tool_use',
-        name: 'discord_get_channel',
-        input: {},
-      };
-      yield { id: 'input', type: 'user.message' };
-    };
-    const finished = async function* () {
-      yield {
-        id: 'end',
-        type: 'session.status_idle',
-        stop_reason: { type: 'end_turn' },
-      };
-      yield {
-        id: 'reply',
+  it('bypasses classification for direct requests, keeps the session, and discards final text', async () => {
+    const { db, conversation, tick, runTool } = setup();
+    mocks.list.mockImplementation(
+      events(ended, {
+        id: 'text',
         type: 'agent.message',
-        content: [{ type: 'text', text: 'Channel found' }],
-      };
-      yield {
-        id: 'result',
-        type: 'user.custom_tool_result',
-        custom_tool_use_id: 'call',
-      };
-      yield { id: 'input', type: 'user.message' };
-    };
-    mocks.list
-      .mockImplementationOnce(pauseForChannelLookup)
-      .mockImplementationOnce(answered)
-      .mockImplementationOnce(finished);
-    const { conversation, db, postReply, runDiscordTool } = setup(false, 'key');
-    await conversation.enqueue(
-      'trigger',
-      'thread',
-      'user',
-      'Tell me about this channel',
+        content: [{ type: 'text', text: 'Never send this' }],
+      }),
     );
-    await conversation.alarm();
-    await conversation.onSessionEvent('session', false);
-    expect(runDiscordTool).toHaveBeenCalledExactlyOnceWith(
-      'thread',
-      'trigger',
-      'discord_get_channel',
-      {},
-    );
-    expect(mocks.send).toHaveBeenLastCalledWith('session', {
-      events: [
-        {
-          type: 'user.custom_tool_result',
-          custom_tool_use_id: 'call',
-          is_error: false,
-          content: [{ type: 'text', text: '{"name":"general"}' }],
-        },
-      ],
-    });
-    await conversation.onSessionEvent('session', false);
-    expect(runDiscordTool).toHaveBeenCalledOnce();
-    expect(postReply).not.toHaveBeenCalled();
-    await conversation.onSessionEvent('session', false);
-    expect(db.prepare('SELECT phase, reply FROM jobs').get()).toEqual({
-      phase: 'reply',
-      reply: 'Channel found',
-    });
-    await conversation.alarm();
-    expect(postReply).toHaveBeenCalledExactlyOnceWith(
-      'thread',
-      'trigger',
-      'Channel found',
-    );
+    await conversation.accept(incoming('first'));
+    await conversation.accept(incoming('second'));
+    await tick();
+    await tick();
+    await tick();
+    await tick();
+    expect(mocks.classify).not.toHaveBeenCalled();
+    expect(mocks.create).toHaveBeenCalledOnce();
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+    expect(runTool).not.toHaveBeenCalled();
+    expect(db.prepare('SELECT * FROM jobs').all()).toEqual([]);
     db.close();
   });
 
-  it('does not repeat a tool after the CMA result submission fails', async () => {
-    mocks.list.mockImplementation(pauseForChannelLookup);
-    const { conversation, db, runDiscordTool } = setup(false, 'key');
-    await conversation.enqueue('trigger', 'thread', 'user', 'Find the topic');
-    await conversation.alarm();
+  it('coalesces eligible ambient messages and sends bounded context only on a positive decision', async () => {
+    const { conversation, tick, db } = setup();
+    mocks.classify.mockResolvedValue(decision('{"participate":true}'));
+    await conversation.accept(incoming('first', false));
+    await conversation.accept({
+      ...incoming('burst', false),
+      text: 'A follow-up in the same burst',
+    });
+    await tick();
+    expect(mocks.classify).not.toHaveBeenCalled();
+    await tick(2000);
+    expect(mocks.classify).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        model: 'test-haiku',
+        messages: [
+          {
+            role: 'user',
+            content: expect.stringContaining('A follow-up in the same burst'),
+          },
+        ],
+      }),
+    );
+    expect(mocks.send).toHaveBeenCalledOnce();
+    db.close();
+  });
+
+  it.each([
+    '{"participate":false}',
+    '{"participate":"yes"}',
+    '{"participate":true,"reply":"hi"}',
+    'broken',
+  ])('does not start CMA for classifier output %s', async (output) => {
+    const { conversation, db, tick } = setup();
+    mocks.classify.mockResolvedValue(decision(output));
+    await conversation.accept(incoming('ambient', false));
+    await tick(2000);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(db.prepare('SELECT * FROM jobs').all()).toEqual([]);
+    db.close();
+  });
+
+  it('fails closed on classifier API errors and leaves other channels opt-in', async () => {
+    const off = setup({ DISCORD_AMBIENT_CHANNEL_IDS: '' });
+    const enabled = setup();
+    mocks.classify.mockRejectedValue(new Error('private detail'));
+    await off.conversation.accept(incoming('off', false));
+    await off.tick(2000);
+    expect(mocks.classify).not.toHaveBeenCalled();
+    await enabled.conversation.accept(incoming('on', false));
+    await enabled.tick(2000);
+    expect(mocks.classify).toHaveBeenCalledOnce();
+    expect(mocks.create).not.toHaveBeenCalled();
+    off.db.close();
+    enabled.db.close();
+  });
+
+  it('deduplicates completed messages and rate limits direct requests before CMA', async () => {
+    const { conversation, db, tick } = setup();
+    await conversation.accept(incoming('first'));
+    await tick();
+    await tick();
+    await conversation.accept(incoming('first'));
+    for (const id of ['2', '3', '4', '5', '6', '7']) {
+      // oxlint-disable-next-line eslint/no-await-in-loop
+      await conversation.accept(incoming(id));
+    }
+    expect(
+      db
+        .prepare('SELECT id FROM jobs ORDER BY rowid')
+        .all()
+        .map(({ id }) => id),
+    ).toEqual(['2', '3', '4', '5', '6']);
+    db.close();
+  });
+
+  it('reuses a Discord reaction result after a failed CMA submission and finishes silently', async () => {
+    const { conversation, db, tick, runTool } = setup({
+      ANTHROPIC_WEBHOOK_SIGNING_KEY: 'signed',
+    });
+    mocks.list.mockImplementation(
+      events(pause(['reaction']), tool('reaction')),
+    );
+    await conversation.accept(incoming('trigger'));
+    await tick();
     mocks.send.mockRejectedValueOnce(new Error('network'));
     await expect(conversation.onSessionEvent('session', false)).rejects.toThrow(
       'network',
     );
     await conversation.onSessionEvent('session', false);
-    expect(runDiscordTool).toHaveBeenCalledOnce();
-    expect(mocks.send).toHaveBeenLastCalledWith('session', {
-      events: [
-        {
-          type: 'user.custom_tool_result',
-          custom_tool_use_id: 'call',
-          is_error: false,
-          content: [{ type: 'text', text: '{"name":"general"}' }],
-        },
-      ],
+    expect(runTool).toHaveBeenCalledExactlyOnceWith({
+      channelId: channel,
+      messageId: 'trigger',
+      name: 'discord_add_reaction',
+      input: { emoji: '👍' },
+      callId: 'reaction',
     });
+    mocks.list.mockImplementation(events(ended));
+    await conversation.onSessionEvent('session', false);
+    expect(db.prepare('SELECT * FROM jobs').all()).toEqual([]);
     db.close();
   });
 
-  it('does not repeat an interrupted tool with an unknown outcome', async () => {
-    mocks.list.mockImplementation(pauseForChannelLookup);
-    const { conversation, db, runDiscordTool } = setup(false, 'key');
-    await conversation.enqueue('trigger', 'thread', 'user', 'Find the topic');
-    await conversation.alarm();
+  it('never retries an interrupted execution and enforces the write budget', async () => {
+    const { conversation, db, tick, runTool } = setup();
+    const ids = ['interrupted', 'second', 'third', 'over-budget'];
+    mocks.list.mockImplementation(
+      events(pause(ids), ...ids.toReversed().map((id) => tool(id))),
+    );
+    await conversation.accept(incoming('trigger'));
+    await tick();
+    db.prepare('INSERT INTO tool_executions VALUES (?, NULL, ?)').run(
+      'interrupted',
+      now,
+    );
+    await tick();
+    expect(runTool.mock.calls.map(([call]) => call.callId)).toEqual([
+      'second',
+      'third',
+    ]);
+    expect(mocks.send.mock.calls.slice(1).map(([, input]) => input)).toEqual([
+      expect.objectContaining({
+        events: [expect.objectContaining({ is_error: true })],
+      }),
+      expect.objectContaining({
+        events: [expect.objectContaining({ is_error: false })],
+      }),
+      expect.objectContaining({
+        events: [expect.objectContaining({ is_error: false })],
+      }),
+      expect.objectContaining({
+        events: [expect.objectContaining({ is_error: true })],
+      }),
+    ]);
+    db.close();
+  });
+
+  it('migrates the old queue and accepts native events afterward', async () => {
+    const old = new DatabaseSync(':memory:');
+    old.exec(`CREATE TABLE jobs (
+      id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, user_id TEXT NOT NULL,
+      content TEXT NOT NULL, phase TEXT NOT NULL, event_id TEXT,
+      started_at INTEGER NOT NULL, reply TEXT, attempts INTEGER NOT NULL DEFAULT 0
+    )`);
+    old
+      .prepare(
+        'INSERT INTO jobs (id, thread_id, user_id, content, phase, started_at) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .run('old', 'discord:old', user, 'Legacy content', 'queued', now);
+    const { db, conversation, tick } = setup({}, old);
+    expect(db.prepare('SELECT id FROM jobs').all()).toEqual([]);
+    await conversation.accept(incoming('native'));
+    await tick();
+    expect(db.prepare('SELECT channel_id FROM jobs').get()?.channel_id).toBe(
+      channel,
+    );
+    expect(mocks.send).toHaveBeenCalledOnce();
+    db.close();
+  });
+
+  it('refreshes a legacy session without detaching shared memory', async () => {
+    const { conversation, db, tick } = setup();
     db.prepare(
-      'INSERT INTO tool_executions (id, result, created_at) VALUES (?, NULL, 0)',
-    ).run('call');
-    await conversation.onSessionEvent('session', false);
-    expect(runDiscordTool).not.toHaveBeenCalled();
-    expect(mocks.send).toHaveBeenLastCalledWith('session', {
-      events: [
-        {
-          type: 'user.custom_tool_result',
-          custom_tool_use_id: 'call',
-          is_error: true,
-          content: [
-            { type: 'text', text: expect.stringContaining('unknown outcome') },
-          ],
-        },
-      ],
-    });
-    db.close();
-  });
-
-  it('reports a Worker RPC failure separately from a Discord rejection', async () => {
-    mocks.list.mockImplementationOnce(pauseForChannelLookup);
-    const { conversation, db, runDiscordTool } = setup(false, 'key');
-    vi.spyOn(console, 'error').mockImplementation(() => {
-      /* empty */
-    });
-    runDiscordTool.mockRejectedValueOnce(new Error('Internal RPC detail'));
-    await conversation.enqueue('trigger', 'thread', 'user', 'Find the topic');
-    await conversation.alarm();
-    await conversation.onSessionEvent('session', false);
-    expect(mocks.send).toHaveBeenLastCalledWith('session', {
-      events: [
-        {
-          type: 'user.custom_tool_result',
-          custom_tool_use_id: 'call',
-          is_error: true,
-          content: [
-            {
-              type: 'text',
-              text: 'The Discord tool execution has an unknown outcome and was not repeated.',
-            },
-          ],
-        },
-      ],
-    });
-    db.close();
-  });
-
-  it('serializes channel messages, reuses the session, and posts only text after end_turn', async () => {
-    mocks.list.mockImplementation(() => {
-      const events = [
-        {
-          id: 'idle',
-          type: 'session.status_idle',
-          stop_reason: { type: 'end_turn' },
-        },
-        {
-          id: 'answer',
-          type: 'agent.message',
-          content: [{ type: 'text', text: 'Hello @everyone' }],
-        },
-        { id: 'input', type: 'user.message' },
-      ];
-      return {
-        [Symbol.asyncIterator]: () => ({
-          next: async () =>
-            events.length
-              ? { value: events.shift(), done: false }
-              : { value: undefined, done: true },
-        }),
-      };
-    });
-    const { conversation, db, postReply, startTyping } = setup();
-    await conversation.enqueue('one', 'thread', 'user', 'first');
-    await conversation.enqueue('two', 'thread', 'another-user', 'second');
-    expect(startTyping).not.toHaveBeenCalled();
-    await conversation.alarm();
-    expect(mocks.create).toHaveBeenCalledOnce();
-    expect(mocks.send).toHaveBeenCalledOnce();
-    expect(startTyping).toHaveBeenCalledExactlyOnceWith('thread');
-    await conversation.alarm();
-    expect(postReply).not.toHaveBeenCalled();
-    await conversation.alarm();
-    expect(postReply).toHaveBeenNthCalledWith(
-      1,
-      'thread',
-      'one',
-      'Hello @\u200Beveryone',
-    );
-    expect(startTyping).toHaveBeenCalledOnce();
-    await conversation.alarm();
-    expect(mocks.create).toHaveBeenCalledOnce();
-    expect(mocks.send).toHaveBeenCalledTimes(2);
-    expect(db.prepare('SELECT count(*) AS count FROM jobs').get()?.count).toBe(
-      1,
-    );
-    await conversation.alarm();
-    await conversation.alarm();
-    expect(postReply).toHaveBeenNthCalledWith(
-      2,
-      'thread',
-      'two',
-      'Hello @\u200Beveryone',
-    );
-    db.close();
-  });
-
-  it('refreshes typing while waiting even if Discord rejects an indicator', async () => {
-    mocks.list.mockImplementation(async function* pendingEvents() {
-      yield { id: 'input', type: 'user.message' };
-    });
-
-    const { conversation, db, postReply, startTyping } = setup();
-    startTyping.mockRejectedValueOnce(new Error('Discord unavailable'));
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {
-      /* empty */
-    });
-    await conversation.enqueue('one', 'thread', 'user', 'first');
-    await conversation.alarm();
-    expect(warn).toHaveBeenCalledOnce();
-    expect(mocks.send).toHaveBeenCalledOnce();
-    await conversation.alarm();
-    expect(startTyping.mock.calls).toEqual([['thread'], ['thread']]);
-    expect(postReply).not.toHaveBeenCalled();
-    db.close();
-  });
-
-  it('refreshes typing without polling and processes a matching webhook only once', async () => {
-    const { conversation, db, postReply, startTyping } = setup(false, 'key');
-    mocks.list.mockImplementation(async function* finishedEvents() {
-      yield {
-        id: 'idle',
-        type: 'session.status_idle',
-        stop_reason: { type: 'end_turn' },
-      };
-      yield {
-        id: 'answer',
-        type: 'agent.message',
-        content: [{ type: 'text', text: 'Done' }],
-      };
-      yield { id: 'input', type: 'user.message' };
-    });
-    await conversation.enqueue('one', 'thread', 'user', 'first');
-    await conversation.alarm();
-    await conversation.alarm();
-    await conversation.onSessionEvent('unrelated', false);
-    expect(startTyping).toHaveBeenCalledTimes(2);
-    expect(mocks.list).not.toHaveBeenCalled();
-    await conversation.onSessionEvent('session', false);
-    await conversation.onSessionEvent('session', false);
-    await conversation.alarm();
-    expect(mocks.list).toHaveBeenCalledOnce();
-    expect(postReply).toHaveBeenCalledExactlyOnceWith('thread', 'one', 'Done');
-    db.close();
-  });
-
-  it('checks for a reply once at the deadline without a webhook', async () => {
-    const { conversation, db, postReply } = setup(false, 'key');
-    mocks.list.mockImplementation(async function* pendingEvents() {
-      yield { id: 'input', type: 'user.message' };
-    });
-    await conversation.enqueue('one', 'thread', 'user', 'first');
-    await conversation.alarm();
-    db.prepare('UPDATE jobs SET started_at = ?').run(
-      Date.now() - 15 * 60 * 1000,
-    );
-    await conversation.alarm();
-    await conversation.alarm();
-    expect(mocks.list).toHaveBeenCalledOnce();
-    expect(postReply).toHaveBeenCalledExactlyOnceWith(
-      'thread',
-      'one',
-      expect.stringContaining("couldn't complete"),
-    );
-    db.close();
-  });
-
-  it('deduplicates a message after its original job completes', async () => {
-    const { conversation, db } = setup();
-    await conversation.enqueue('one', 'thread', 'user', 'first');
-    db.prepare('DELETE FROM jobs WHERE id = ?').run('one');
-    await conversation.enqueue('one', 'thread', 'user', 'first');
-    expect(db.prepare('SELECT count(*) AS count FROM jobs').get()?.count).toBe(
-      0,
-    );
-    db.close();
-  });
-
-  it('keeps separate objects on separate sessions', async () => {
-    mocks.create
-      .mockResolvedValueOnce({ id: 'session-one' })
-      .mockResolvedValueOnce({ id: 'session-two' });
-    const first = setup();
-    const second = setup();
-    await first.conversation.enqueue('one', 'thread-one', 'user', 'first');
-    await second.conversation.enqueue('two', 'thread-two', 'user', 'second');
-    await first.conversation.alarm();
-    await second.conversation.alarm();
-    expect(
-      first.db.prepare('SELECT session_id FROM conversation').get()?.session_id,
-    ).toBe('session-one');
-    expect(
-      first.db.prepare('SELECT memory_store_id FROM conversation').get()
-        ?.memory_store_id,
-    ).toBe('shared-store');
-    expect(
-      second.db.prepare('SELECT session_id FROM conversation').get()
-        ?.session_id,
-    ).toBe('session-two');
-    first.db.close();
-    second.db.close();
-  });
-
-  it('does not resubmit an input after an ambiguous submission failure', async () => {
-    mocks.send.mockRejectedValueOnce(new Error('network'));
-    vi.spyOn(console, 'error').mockImplementation(() => {
-      /* empty */
-    });
-    const { conversation, db, postReply } = setup();
-    await conversation.enqueue('one', 'thread', 'user', 'first');
-    await conversation.alarm();
-    await conversation.alarm();
-    await conversation.alarm();
-    expect(mocks.send).toHaveBeenCalledOnce();
-    expect(postReply).toHaveBeenCalledWith(
-      'thread',
-      'one',
-      expect.stringContaining("couldn't complete"),
-    );
-    db.close();
-  });
-
-  it('replaces sessions that predate the attached memory store', async () => {
-    const { conversation, db } = setup(true);
-    mocks.create.mockResolvedValueOnce({ id: 'memory-session' });
-    await conversation.enqueue('new', 'thread', 'user', 'first');
-    await conversation.alarm();
+      'INSERT INTO conversation (id, session_id, memory_store_id) VALUES (1, ?, ?)',
+    ).run('legacy', 'shared-store');
+    await conversation.accept(incoming('trigger'));
+    await tick();
     expect(mocks.create).toHaveBeenCalledOnce();
     expect(
-      db.prepare('SELECT session_id FROM conversation').get()?.session_id,
-    ).toBe('memory-session');
-    expect(
-      db.prepare('SELECT memory_store_id FROM conversation').get()
-        ?.memory_store_id,
-    ).toBe('shared-store');
+      db.prepare('SELECT session_id, memory_store_id FROM conversation').get(),
+    ).toEqual({
+      session_id: 'session',
+      memory_store_id: 'shared-store',
+    });
     db.close();
   });
 });

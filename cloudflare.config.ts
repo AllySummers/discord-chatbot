@@ -48,11 +48,19 @@ export default defineConfig({
       ),
       DISCORD_GUILD_ID: bindings.text(process.env.DISCORD_GUILD_ID ?? ''),
       DISCORD_CHANNEL_IDS: bindings.text(process.env.DISCORD_CHANNEL_IDS ?? ''),
+      DISCORD_AMBIENT_CHANNEL_IDS: bindings.text(
+        process.env.DISCORD_AMBIENT_CHANNEL_IDS ?? '',
+      ),
+      ANTHROPIC_CLASSIFIER_MODEL: bindings.text(
+        process.env.ANTHROPIC_CLASSIFIER_MODEL ?? '',
+      ),
+      CMA_AGENT_REVISION: bindings.text(process.env.CMA_AGENT_REVISION ?? ''),
       PUBLIC_BASE_URL: bindings.text(process.env.PUBLIC_BASE_URL ?? ''),
     },
     exports: {
       Conversation: exports.durableObject({ storage: 'sqlite' }),
       IngressAgent: exports.durableObject({ storage: 'sqlite' }),
+      // Preserve the existing namespace during an in-place deploy.
       ChatSdkStateAgent: exports.durableObject({ storage: 'sqlite' }),
       DiscordGatewayDO: exports.durableObject({ storage: 'sqlite' }),
     },
