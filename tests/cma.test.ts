@@ -6,7 +6,9 @@ const setup = () => {
   const create = vi.fn<() => Promise<{ id: string }>>(async () => ({
     id: 'session',
   }));
-  const send = vi.fn<() => Promise<object>>(async () => ({}));
+  const send = vi.fn<(session: string, input: unknown) => Promise<object>>(
+    async () => ({}),
+  );
   const upload = vi.fn<(input: { file: File }) => Promise<{ id: string }>>(
     async (_input) => ({ id: 'file-id' }),
   );
@@ -30,9 +32,14 @@ const setup = () => {
 };
 
 describe('managed-agent API boundary', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
 
   it('creates a budgeted session and submits follow-ups to its server-provided ID', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
     const { cma, create, send } = setup();
     await cma.createSession();
     expect(create).toHaveBeenCalledWith(
@@ -62,12 +69,24 @@ describe('managed-agent API boundary', () => {
               type: 'text',
               text: JSON.stringify({
                 discord_user_id: 'user',
+                current_time_utc: '2026-01-01T00:00:00.000Z',
+                current_time_sydney:
+                  'Thursday, 1 January 2026 at 11:00:00 am AEDT',
                 message: 'follow-up',
               }),
             },
           ],
         },
       ],
+    });
+    vi.setSystemTime(new Date('2026-07-01T00:00:00Z'));
+    await cma.sendMessage('server-session', 'user', 'another follow-up');
+    const input = send.mock.calls[1]?.[1] as {
+      events: Array<{ content: Array<{ text: string }> }>;
+    };
+    expect(JSON.parse(input.events[0]!.content[0]!.text)).toMatchObject({
+      current_time_utc: '2026-07-01T00:00:00.000Z',
+      current_time_sydney: 'Wednesday, 1 July 2026 at 10:00:00 am AEST',
     });
   });
 

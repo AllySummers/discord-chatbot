@@ -18,12 +18,23 @@ const userEvent = (userId: string, text: string, images: ImageBlock[] = []) => {
   if (!userId || !text.trim() || text.length > 16_000) {
     throw new Error('Invalid message input');
   }
+  const now = new Date();
+  const sydneyTime = new Intl.DateTimeFormat('en-AU', {
+    timeZone: 'Australia/Sydney',
+    dateStyle: 'full',
+    timeStyle: 'long',
+  }).format(now);
   return {
     type: 'user.message' as const,
     content: [
       {
         type: 'text' as const,
-        text: JSON.stringify({ discord_user_id: userId, message: text }),
+        text: JSON.stringify({
+          discord_user_id: userId,
+          current_time_utc: now.toISOString(),
+          current_time_sydney: sydneyTime,
+          message: text,
+        }),
       },
       ...images,
     ],

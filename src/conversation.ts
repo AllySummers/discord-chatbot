@@ -442,6 +442,7 @@ export class Conversation extends DurableObject<Env> {
             triggeringMessage: job.trigger_message ?? '',
             botId: this.env.DISCORD_APPLICATION_ID,
             callId: job.id,
+            scheduled: true,
           },
           'discord_send_message',
           { content: incoming.text },

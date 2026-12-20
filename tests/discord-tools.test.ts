@@ -327,14 +327,14 @@ describe('Discord tools', () => {
     );
   });
 
-  it('posts inline with mention notifications disabled and a stable nonce', async () => {
+  it('posts inline with user mentions enabled and a stable nonce', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValue(Response.json({ id: message }));
     vi.stubGlobal('fetch', fetchMock);
     await expect(
       run('discord_send_message', {
-        content: 'Hello @everyone',
+        content: `Hello <@${message}> @everyone`,
         reply_to: trigger,
       }),
     ).resolves.toEqual({ message_id: message });
@@ -343,9 +343,9 @@ describe('Discord tools', () => {
       expect.objectContaining({ method: 'POST' }),
     );
     expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
-      content: 'Hello @everyone',
+      content: `Hello <@${message}> @everyone`,
       message_reference: { message_id: trigger, fail_if_not_exists: true },
-      allowed_mentions: { parse: [], replied_user: false },
+      allowed_mentions: { parse: ['users'], replied_user: false },
       nonce: expect.stringMatching(/^[a-f0-9]{24}$/),
       enforce_nonce: true,
     });
@@ -353,6 +353,28 @@ describe('Discord tools', () => {
       run('discord_send_message', { content: 'Hi', channel: target }),
     ).rejects.toThrow('Unrecognized key');
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('suppresses mention notifications for scheduled sends', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(Response.json({ id: message }));
+    vi.stubGlobal('fetch', fetchMock);
+    await runDiscordTool(
+      {
+        guildId: guild,
+        currentChannel: origin,
+        triggeringMessage: trigger,
+        scheduled: true,
+      },
+      'discord_send_message',
+      { content: `<@${message}>` },
+    );
+    expect(
+      JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)),
+    ).toMatchObject({
+      allowed_mentions: { parse: [], replied_user: false },
+    });
   });
 
   it('sends an inline reply to the triggering thread', async () => {

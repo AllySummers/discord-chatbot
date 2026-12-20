@@ -199,7 +199,7 @@ const checkOwnedMessage = async (context: ToolContext, message: string) => {
 const tools = {
   discord_schedule_create: tool({
     description:
-      'Schedule a one-time action in this channel. Use an ISO 8601 date and time with explicit UTC offset. Message mode posts the exact text; agent mode asks the agent to perform a task at that time. Ask for a time zone if unclear. Always state the scheduled time and time zone.',
+      'Schedule a one-time action in this channel. Use an ISO 8601 date and time with explicit UTC offset. Message mode posts the exact text; agent mode asks the agent to perform a task at that time. Default to Australia/Sydney when no time zone is specified, using the offset on the scheduled date. Always state the scheduled time and time zone.',
     schema: z.strictObject({
       at: z.iso
         .datetime({ offset: true })
@@ -294,7 +294,9 @@ const tools = {
         channel: context.currentChannel,
         body: {
           ...(args.content && { content: args.content }),
-          allowedMentions: mentionsDisabled,
+          allowedMentions: context.scheduled
+            ? mentionsDisabled
+            : { parse: ['users'], repliedUser: false },
           ...(built && { components: built }),
           ...(args.components_v2 && { flags: 32_768 }),
           ...(nonce && { nonce, enforceNonce: true }),
