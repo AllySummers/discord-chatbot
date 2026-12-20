@@ -1,0 +1,89 @@
+diff --git a/dist/connection.d.mts b/dist/connection.d.mts
+index 545d0527eea992cf8663adccee29c6278f1b2b476e41b19a6120f23c5a520784..ab117b9d9bdb07662c330d4200c32b8ce54720135ac2db1c885c7ba3f810c345 100644
+--- a/dist/connection.d.mts
++++ b/dist/connection.d.mts
+@@ -66,7 +66,14 @@ export interface IntentSource {
+  * would OR correctly either way, but the resolved list is user-visible.
+  */
+ export declare const resolveIntents: (intents: ReadonlyArray<GatewayIntentName | IntentSource>) => GatewayIntentName[];
++export interface GatewaySessionSnapshot {
++  sessionId: string;
++  sequence: number;
++  resumeUrl: string;
++}
+ export interface ConnectionConfig {
++  resumeSession?: GatewaySessionSnapshot;
++  onSessionChange?: (session: GatewaySessionSnapshot | null) => void;
+   /**
+    * Bot token, **without** the `Bot ` prefix — it's added when identifying.
+    *
+diff --git a/dist/connection.mjs b/dist/connection.mjs
+index 5ffd1dc84df5f7725a219d0500309db798577282f296174c057d0566f650b0c7..df1af06037d167fcad7590195c505a62ceb1621563a9de37c3c0a4ea25fd471c 100644
+--- a/dist/connection.mjs
++++ b/dist/connection.mjs
+@@ -74,7 +74,7 @@ const closeAction = (code) => {
+ 	};
+ 	return {
+ 		reconnect: true,
+-		discardSession: code === 1e3 || code === 1001 || code === 4007 || code === 4009
++		discardSession: code === 1e3 || code === 1001 || code === 4003 || code === 4007 || code === 4009
+ 	};
+ };
+ /**
+@@ -135,6 +135,9 @@ var GatewayConnection = class {
+ 	#stopped = false;
+ 	constructor(config = {}) {
+ 		this.#config = config;
++		this.#sessionId = config.resumeSession?.sessionId ?? null;
++		this.#sequence = config.resumeSession?.sequence ?? null;
++		this.#resumeUrl = config.resumeSession?.resumeUrl ?? null;
+ 		this.#scheduler = config.scheduler ?? globalScheduler;
+ 	}
+ 	/**
+@@ -222,6 +225,10 @@ var GatewayConnection = class {
+ 	*/
+ 	close = () => {
+ 		this.#stopped = true;
++		this.#sessionId = null;
++		this.#sequence = null;
++		this.#resumeUrl = null;
++		this.#notifySession();
+ 		if (this.#reconnectTimer !== null) this.#scheduler.clearTimeout(this.#reconnectTimer);
+ 		this.#reconnectTimer = null;
+ 		this.#clearTimers();
+@@ -352,6 +359,9 @@ var GatewayConnection = class {
+ 			this.#open();
+ 		}, delay);
+ 	};
++	#notifySession = () => {
++		this.#config.onSessionChange?.(this.#sessionId !== null && this.#sequence !== null && this.#resumeUrl !== null ? { sessionId: this.#sessionId, sequence: this.#sequence, resumeUrl: this.#resumeUrl } : null);
++	};
+ 	#handleDispatch = (payload) => {
+ 		if (typeof payload.s === `number`) this.#sequence = payload.s;
+ 		const type = payload.t;
+@@ -370,6 +380,7 @@ var GatewayConnection = class {
+ 			type,
+ 			data
+ 		});
++		this.#notifySession();
+ 	};
+ 	#handleMessage = (raw) => {
+ 		let json;
+@@ -412,6 +423,8 @@ var GatewayConnection = class {
+ 				if (!(payload.d === true)) {
+ 					this.#sessionId = null;
+ 					this.#sequence = null;
++					this.#resumeUrl = null;
++					this.#notifySession();
+ 				}
+ 				this.#socket?.close(CLOSE_RESUMABLE, `Invalid session`);
+ 		}
+@@ -427,6 +440,8 @@ var GatewayConnection = class {
+ 		if (discardSession) {
+ 			this.#sessionId = null;
+ 			this.#sequence = null;
++			this.#resumeUrl = null;
++			this.#notifySession();
+ 		}
+ 		if (!reconnect) {
+ 			this.#stopped = true;

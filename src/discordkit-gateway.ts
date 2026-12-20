@@ -12,12 +12,18 @@ const gatewayInfo = z.object({
   }),
 });
 const WATCHDOG_MS = 60_000;
+const sessionSchema = z.object({
+  sessionId: z.string().min(1),
+  sequence: z.number().int().nonnegative(),
+  resumeUrl: z.url().refine((value) => new URL(value).protocol === 'wss:'),
+});
 
 /** One socket per bot. The alarm restores the connection after object restart. */
 export class DiscordkitGateway extends DurableObject<Env> {
   private connection: GatewayConnection | null = null;
   private enabled = false;
   private starting = false;
+  private sessionWrites: Promise<void> = Promise.resolve();
 
   public async start(): Promise<{ status: string }> {
     this.enabled = true;
@@ -33,6 +39,8 @@ export class DiscordkitGateway extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
     this.connection?.close();
     this.connection = null;
+    await this.sessionWrites;
+    await this.ctx.storage.delete('session');
     return this.status();
   }
 
@@ -69,7 +77,13 @@ export class DiscordkitGateway extends DurableObject<Env> {
       if (!this.enabled) {
         return;
       }
-      if (info.session_start_limit.remaining === 0) {
+      const saved = sessionSchema.safeParse(
+        await this.ctx.storage.get('session'),
+      );
+      if (!this.enabled) {
+        return;
+      }
+      if (!saved.success && info.session_start_limit.remaining === 0) {
         await this.ctx.storage.setAlarm(
           Date.now() +
             Math.max(info.session_start_limit.reset_after, WATCHDOG_MS),
@@ -80,6 +94,16 @@ export class DiscordkitGateway extends DurableObject<Env> {
         token: this.env.DISCORD_BOT_TOKEN,
         intents: ['GUILDS', 'GUILD_MESSAGES', 'MESSAGE_CONTENT'],
         url: info.url,
+        ...(saved.success ? { resumeSession: saved.data } : {}),
+        onSessionChange: (snapshot) => {
+          // oxlint-disable-next-line promise/always-return -- storage writes return no value
+          this.sessionWrites = this.sessionWrites.then(async () => {
+            await (snapshot
+              ? this.ctx.storage.put('session', snapshot)
+              : this.ctx.storage.delete('session'));
+          });
+          this.ctx.waitUntil(this.sessionWrites);
+        },
       });
       connection.onDispatch((event) => {
         const message = parseGatewayMessage(

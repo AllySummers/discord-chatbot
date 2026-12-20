@@ -111,3 +111,35 @@ it('keeps the shared REST session bound to its first bot token', async () => {
     ),
   ).toEqual(['Bot first', 'Bot first']);
 });
+
+it('restores a saved Gateway session and clears it after a clean close', () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('WebSocket', Socket);
+  const changes: unknown[] = [];
+  const connection = new GatewayConnection({
+    token: 'test',
+    intents: ['GUILD_MESSAGES'],
+    resumeSession: {
+      sessionId: 'saved',
+      sequence: 12,
+      resumeUrl: 'wss://gateway.example',
+    },
+    onSessionChange: (state) => changes.push(state),
+  });
+  connection.connect();
+  const socket = Socket.instances[0]!;
+  expect(socket.url).toContain('gateway.example');
+  socket.receive({ op: 10, d: { heartbeat_interval: 60000 } });
+  expect(socket.sent).toContainEqual({
+    op: 6,
+    d: { token: 'test', session_id: 'saved', seq: 12 },
+  });
+  socket.receive({ op: 0, s: 13, t: 'RESUMED', d: {} });
+  expect(changes).toContainEqual({
+    sessionId: 'saved',
+    sequence: 13,
+    resumeUrl: 'wss://gateway.example',
+  });
+  connection.close();
+  expect(changes.at(-1)).toBeNull();
+});

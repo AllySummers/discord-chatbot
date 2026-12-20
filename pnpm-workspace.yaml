@@ -5,3 +5,4 @@ allowBuilds:
   workerd: true
 patchedDependencies:
   '@discordkit/core@4.3.0': patches/@discordkit__core@4.3.0.patch
+  '@discordkit/gateway@1.0.4': patches/@discordkit__gateway@1.0.4.patch

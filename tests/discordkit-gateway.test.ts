@@ -10,6 +10,7 @@ const user = '100000000000000004';
 class MockSocket {
   public static sockets: MockSocket[] = [];
   public readyState = 1;
+  public sent: unknown[] = [];
   public handlers = new Map<
     string,
     (event: { data?: string; code?: number }) => void
@@ -23,9 +24,8 @@ class MockSocket {
   ): void {
     this.handlers.set(type, handler);
   }
-  // oxlint-disable-next-line eslint/class-methods-use-this -- minimal socket mock
-  public send(): void {
-    /* not needed */
+  public send(data: string): void {
+    this.sent.push(JSON.parse(data));
   }
   public close(code = 1000): void {
     this.handlers.get('close')?.({ code });
@@ -43,6 +43,9 @@ const setup = (remaining = 1) => {
     get: async (key: string) => values.get(key),
     put: async (key: string, value: unknown) => {
       values.set(key, value);
+    },
+    delete: async (key: string) => {
+      values.delete(key);
     },
     setAlarm: async (time: number) => {
       alarm = time;
@@ -124,6 +127,34 @@ describe('Discordkit Gateway object', () => {
     expect(alarm()).toBeNull();
     await gateway.alarm();
     expect(MockSocket.sockets).toHaveLength(1);
+  });
+
+  it('restores a stored Gateway session after an object restart', async () => {
+    const { gateway, context, env, work, values } = setup();
+    await gateway.start();
+    const socket = MockSocket.sockets[0]!;
+    socket.receive({
+      op: 0,
+      s: 4,
+      t: 'READY',
+      d: { session_id: 'saved', resume_gateway_url: 'wss://gateway.example' },
+    });
+    await Promise.all(work);
+    expect(values.get('session')).toEqual({
+      sessionId: 'saved',
+      sequence: 4,
+      resumeUrl: 'wss://gateway.example',
+    });
+    const recovered = new DiscordkitGateway(context, env);
+    await recovered.alarm();
+    const next = MockSocket.sockets[1]!;
+    next.receive({ op: 10, d: { heartbeat_interval: 60_000 } });
+    expect(next.sent).toContainEqual({
+      op: 6,
+      d: { token: 'token', session_id: 'saved', seq: 4 },
+    });
+    await recovered.stop();
+    await gateway.stop();
   });
 
   it('recovers an enabled object after restart and honors the identify budget', async () => {

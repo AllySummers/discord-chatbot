@@ -183,6 +183,7 @@ settings:
 
 patchedDependencies:
   '@discordkit/core@4.3.0': 02fcbd45f80d1aa9f17637870b80fa91e537f79152b551848b7ea3d4ad206c68
+  '@discordkit/gateway@1.0.4': f325e07171d3fbc482f6ef87bd8c96babec74b193503702e6c475a9db88d55e6
 
 importers:
 
@@ -199,7 +200,7 @@ importers:
         version: 4.6.0(valibot@1.6.0(typescript@7.1.2))
       '@discordkit/gateway':
         specifier: 1.0.4
-        version: 1.0.4(valibot@1.6.0(typescript@7.1.2))
+        version: 1.0.4(patch_hash=f325e07171d3fbc482f6ef87bd8c96babec74b193503702e6c475a9db88d55e6)(valibot@1.6.0(typescript@7.1.2))
       discord-api-types:
         specifier: 0.38.64
         version: 0.38.64
@@ -1575,7 +1576,7 @@ snapshots:
     dependencies:
       valibot: 1.6.0(typescript@7.1.2)
 
-  '@discordkit/gateway@1.0.4(valibot@1.6.0(typescript@7.1.2))':
+  '@discordkit/gateway@1.0.4(patch_hash=f325e07171d3fbc482f6ef87bd8c96babec74b193503702e6c475a9db88d55e6)(valibot@1.6.0(typescript@7.1.2))':
     dependencies:
       '@discordkit/client': 4.6.0(valibot@1.6.0(typescript@7.1.2))
       '@discordkit/core': 4.3.0(patch_hash=02fcbd45f80d1aa9f17637870b80fa91e537f79152b551848b7ea3d4ad206c68)(valibot@1.6.0(typescript@7.1.2))
