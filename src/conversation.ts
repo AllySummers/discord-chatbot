@@ -1,7 +1,12 @@
 import Anthropic, { NotFoundError } from '@anthropic-ai/sdk';
 import { DurableObject } from 'cloudflare:workers';
 import { createCmaClient } from './cma';
-import { isDiscordWrite } from './discord-tools';
+import { createDiscordRest, describeDiscordRestError } from './discord-rest';
+import {
+  DiscordToolError,
+  isDiscordWrite,
+  runDiscordTool,
+} from './discord-tools';
 import type { Env } from './env';
 import { shouldParticipate } from './participation';
 import { channelIds, type ChannelMessage } from './policy';
@@ -33,6 +38,7 @@ const BATCH_DELAY = 2000;
  */
 export class Conversation extends DurableObject<Env> {
   private busy = false;
+  private rest = createDiscordRest(this.env.DISCORD_BOT_TOKEN);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -552,27 +558,42 @@ export class Conversation extends DurableObject<Env> {
                 Date.now(),
               );
               try {
-                // oxlint-disable-next-line eslint/no-await-in-loop
-                result = await this.env.INGRESS.getByName(
-                  'default',
-                ).runDiscordTool({
-                  channelId: job.channel_id,
-                  messageId: job.id,
-                  name: call.name,
-                  input: call.input,
-                  callId: call.id,
-                });
+                if (
+                  !channelIds(this.env.DISCORD_CHANNEL_IDS).includes(
+                    job.channel_id,
+                  )
+                ) {
+                  throw new DiscordToolError(
+                    'The conversation channel is no longer allowed.',
+                  );
+                }
+                // oxlint-disable-next-line eslint/no-await-in-loop -- tool calls must remain ordered
+                const value = await runDiscordTool(
+                  this.rest,
+                  {
+                    guildId: this.env.DISCORD_GUILD_ID,
+                    botId: this.env.DISCORD_APPLICATION_ID,
+                    currentChannel: job.channel_id,
+                    triggeringMessage: job.id,
+                    callId: call.id,
+                  },
+                  call.name,
+                  call.input,
+                );
+                result = { content: JSON.stringify(value), isError: false };
                 if (!result.isError && isDiscordWrite(call.name)) {
                   sql.exec(
                     'INSERT OR REPLACE INTO participation VALUES (1, ?)',
                     Date.now(),
                   );
                 }
-              } catch {
-                console.error('discord: tool handler RPC failed');
+              } catch (error) {
                 result = {
                   content:
-                    'The Discord tool execution has an unknown outcome and was not repeated.',
+                    error instanceof DiscordToolError
+                      ? error.message
+                      : (describeDiscordRestError(error) ??
+                        'The Discord tool execution has an unknown outcome and was not repeated.'),
                   isError: true,
                 };
               }

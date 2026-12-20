@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn<(session: string, input: unknown) => Promise<unknown>>(),
   list: vi.fn<() => AsyncIterable<unknown>>(),
   classify: vi.fn<(request: unknown) => Promise<unknown>>(),
+  runTool: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 }));
 
 // oxlint-disable-next-line vitest/prefer-import-in-mock -- Only use the SDK surface exercised by the worker.
@@ -24,6 +25,11 @@ vi.mock('@anthropic-ai/sdk', () => ({
     };
   },
 }));
+
+vi.mock(import('../src/discord-tools'), async (importOriginal) => {
+  const original = await importOriginal();
+  return { ...original, runDiscordTool: mocks.runTool };
+});
 
 const channel = '100000000000000001';
 const guild = '100000000000000002';
@@ -51,13 +57,8 @@ const setup = (
       return { toArray: () => rows, one: () => rows[0] };
     },
   };
-  const runTool = vi
-    .fn<
-      (call: {
-        callId: string;
-      }) => Promise<{ content: string; isError: boolean }>
-    >()
-    .mockResolvedValue({ content: '{"message_id":"sent"}', isError: false });
+  const { runTool } = mocks;
+  runTool.mockResolvedValue({ message_id: 'sent' });
   const env = {
     DISCORD_GUILD_ID: guild,
     DISCORD_CHANNEL_IDS: channel,
@@ -67,7 +68,8 @@ const setup = (
     CMA_AGENT_ID: 'agent',
     CMA_ENVIRONMENT_ID: 'env',
     CMA_MEMORY_STORE_ID: 'shared-store',
-    INGRESS: { getByName: () => ({ runDiscordTool: runTool }) },
+    DISCORD_BOT_TOKEN: 'token',
+    DISCORD_APPLICATION_ID: '100000000000000004',
     ...options,
   } as unknown as Env;
   let alarm: number | null = null;
@@ -244,13 +246,16 @@ describe('Discord conversation queue', () => {
       'network',
     );
     await conversation.onSessionEvent('session', false);
-    expect(runTool).toHaveBeenCalledExactlyOnceWith({
-      channelId: channel,
-      messageId: 'trigger',
-      name: 'discord_add_reaction',
-      input: { emoji: '👍' },
-      callId: 'reaction',
-    });
+    expect(runTool).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({
+        currentChannel: channel,
+        triggeringMessage: 'trigger',
+        callId: 'reaction',
+      }),
+      'discord_add_reaction',
+      { emoji: '👍' },
+    );
     mocks.list.mockImplementation(events(ended));
     await conversation.onSessionEvent('session', false);
     expect(db.prepare('SELECT * FROM jobs').all()).toEqual([]);
@@ -270,10 +275,11 @@ describe('Discord conversation queue', () => {
       now,
     );
     await tick();
-    expect(runTool.mock.calls.map(([call]) => call.callId)).toEqual([
-      'second',
-      'third',
-    ]);
+    expect(
+      runTool.mock.calls.map(
+        ([, context]) => (context as { callId: string }).callId,
+      ),
+    ).toEqual(['second', 'third']);
     expect(mocks.send.mock.calls.slice(1).map(([, input]) => input)).toEqual([
       expect.objectContaining({
         events: [expect.objectContaining({ is_error: true })],
