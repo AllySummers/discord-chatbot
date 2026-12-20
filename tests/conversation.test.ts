@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 // oxlint-disable-next-line vitest/prefer-import-in-mock -- The double only implements session events.
 vi.mock('@anthropic-ai/sdk', () => ({
   default: class {
+    public static NotFoundError = class extends Error {};
     public beta = {
       sessions: {
         create: mocks.create,
@@ -181,6 +182,55 @@ describe('durable CMA conversation', () => {
     db.close();
   });
 
+  it('does not repeat a tool after the CMA result submission fails', async () => {
+    mocks.list.mockImplementation(pauseForChannelLookup);
+    const { conversation, db, runDiscordTool } = setup(false, 'key');
+    await conversation.enqueue('trigger', 'thread', 'user', 'Find the topic');
+    await conversation.alarm();
+    mocks.send.mockRejectedValueOnce(new Error('network'));
+    await expect(conversation.onSessionEvent('session', false)).rejects.toThrow(
+      'network',
+    );
+    await conversation.onSessionEvent('session', false);
+    expect(runDiscordTool).toHaveBeenCalledOnce();
+    expect(mocks.send).toHaveBeenLastCalledWith('session', {
+      events: [
+        {
+          type: 'user.custom_tool_result',
+          custom_tool_use_id: 'call',
+          is_error: false,
+          content: [{ type: 'text', text: '{"name":"general"}' }],
+        },
+      ],
+    });
+    db.close();
+  });
+
+  it('does not repeat an interrupted tool with an unknown outcome', async () => {
+    mocks.list.mockImplementation(pauseForChannelLookup);
+    const { conversation, db, runDiscordTool } = setup(false, 'key');
+    await conversation.enqueue('trigger', 'thread', 'user', 'Find the topic');
+    await conversation.alarm();
+    db.prepare(
+      'INSERT INTO tool_executions (id, result, created_at) VALUES (?, NULL, 0)',
+    ).run('call');
+    await conversation.onSessionEvent('session', false);
+    expect(runDiscordTool).not.toHaveBeenCalled();
+    expect(mocks.send).toHaveBeenLastCalledWith('session', {
+      events: [
+        {
+          type: 'user.custom_tool_result',
+          custom_tool_use_id: 'call',
+          is_error: true,
+          content: [
+            { type: 'text', text: expect.stringContaining('unknown outcome') },
+          ],
+        },
+      ],
+    });
+    db.close();
+  });
+
   it('reports a Worker RPC failure separately from a Discord rejection', async () => {
     mocks.list.mockImplementationOnce(pauseForChannelLookup);
     const { conversation, db, runDiscordTool } = setup(false, 'key');
@@ -200,7 +250,7 @@ describe('durable CMA conversation', () => {
           content: [
             {
               type: 'text',
-              text: 'The Worker could not reach the Discord tool handler.',
+              text: 'The Discord tool execution has an unknown outcome and was not repeated.',
             },
           ],
         },
@@ -334,6 +384,17 @@ describe('durable CMA conversation', () => {
       'thread',
       'one',
       expect.stringContaining("couldn't complete"),
+    );
+    db.close();
+  });
+
+  it('deduplicates a message after its original job completes', async () => {
+    const { conversation, db } = setup();
+    await conversation.enqueue('one', 'thread', 'user', 'first');
+    db.prepare('DELETE FROM jobs WHERE id = ?').run('one');
+    await conversation.enqueue('one', 'thread', 'user', 'first');
+    expect(db.prepare('SELECT count(*) AS count FROM jobs').get()?.count).toBe(
+      0,
     );
     db.close();
   });

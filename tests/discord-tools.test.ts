@@ -34,6 +34,22 @@ const run = (name: string, args: object) =>
 describe('Discord tools', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('forwards JSON request bodies to Discord', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ id: message }));
+    vi.stubGlobal('fetch', fetchMock);
+    await createDiscordRest('token').post(`/channels/${origin}/messages`, {
+      body: { content: 'Hello', allowed_mentions: { parse: [] } },
+    });
+    const init = fetchMock.mock.calls[0]?.[1];
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({
+      content: 'Hello',
+      allowed_mentions: { parse: [] },
+    });
+  });
+
   it.each([
     {
       name: 'discord_get_message',

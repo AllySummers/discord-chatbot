@@ -41,6 +41,12 @@ export class Conversation extends DurableObject<Env> {
       ctx.storage.sql.exec(
         'CREATE TABLE IF NOT EXISTS conversation (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, memory_store_id TEXT)',
       );
+      ctx.storage.sql.exec(
+        'CREATE TABLE IF NOT EXISTS tool_executions (id TEXT PRIMARY KEY, result TEXT, created_at INTEGER NOT NULL)',
+      );
+      ctx.storage.sql.exec(
+        'CREATE TABLE IF NOT EXISTS seen_messages (id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL)',
+      );
       const columns = ctx.storage.sql
         .exec<{ name: string }>('PRAGMA table_info(conversation)')
         .toArray();
@@ -68,6 +74,22 @@ export class Conversation extends DurableObject<Env> {
       throw new Error('Invalid message');
     }
     const { sql } = this.ctx.storage;
+    // Retain retry records after jobs complete, but bound their lifetime.
+    sql.exec(
+      'DELETE FROM tool_executions WHERE created_at < ?',
+      Date.now() - 7 * 24 * 60 * 60 * 1000,
+    );
+    sql.exec(
+      'DELETE FROM seen_messages WHERE seen_at < ?',
+      Date.now() - 7 * 24 * 60 * 60 * 1000,
+    );
+    if (
+      sql
+        .exec<{ id: string }>('SELECT id FROM seen_messages WHERE id = ?', id)
+        .toArray().length
+    ) {
+      return;
+    }
     const { count } = sql
       .exec<{ count: number }>('SELECT count(*) AS count FROM jobs')
       .one();
@@ -80,6 +102,11 @@ export class Conversation extends DurableObject<Env> {
       threadId,
       userId,
       content,
+      Date.now(),
+    );
+    sql.exec(
+      'INSERT OR IGNORE INTO seen_messages (id, seen_at) VALUES (?, ?)',
+      id,
       Date.now(),
     );
     if (!(await this.ctx.storage.getAlarm())) {
@@ -368,19 +395,48 @@ export class Conversation extends DurableObject<Env> {
             if (Date.now() >= job.started_at + MAX_RUN_MS) {
               return false;
             }
+            const { sql } = this.ctx.storage;
+            const [execution] = sql
+              .exec<{ result: string | null }>(
+                'SELECT result FROM tool_executions WHERE id = ?',
+                call.id,
+              )
+              .toArray();
             let result: { content: string; isError: boolean };
-            try {
-              // Keep cross-channel tool calls sequential to bound Discord API rate and job duration.
-              // oxlint-disable-next-line eslint/no-await-in-loop
-              result = await this.env.INGRESS.getByName(
-                'default',
-              ).runDiscordTool(job.thread_id, job.id, call.name, call.input);
-            } catch {
-              console.error('discord: tool handler RPC failed');
-              result = {
-                content: 'The Worker could not reach the Discord tool handler.',
-                isError: true,
-              };
+            if (execution) {
+              // A missing result means the Worker stopped during an ambiguous RPC.
+              // Never replay a Discord action that may already have succeeded.
+              result = execution.result
+                ? (JSON.parse(execution.result) as typeof result)
+                : {
+                    content:
+                      'The previous tool execution has an unknown outcome and was not repeated.',
+                    isError: true,
+                  };
+            } else {
+              sql.exec(
+                'INSERT INTO tool_executions (id, result, created_at) VALUES (?, NULL, ?)',
+                call.id,
+                Date.now(),
+              );
+              try {
+                // oxlint-disable-next-line eslint/no-await-in-loop
+                result = await this.env.INGRESS.getByName(
+                  'default',
+                ).runDiscordTool(job.thread_id, job.id, call.name, call.input);
+              } catch {
+                console.error('discord: tool handler RPC failed');
+                result = {
+                  content:
+                    'The Discord tool execution has an unknown outcome and was not repeated.',
+                  isError: true,
+                };
+              }
+              sql.exec(
+                'UPDATE tool_executions SET result = ? WHERE id = ?',
+                JSON.stringify(result),
+                call.id,
+              );
             }
             if (result.isError) {
               console.warn('discord: tool request rejected');

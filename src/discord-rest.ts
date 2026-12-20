@@ -11,11 +11,12 @@ export const createDiscordRest = (token: string): REST =>
     // The Worker owns the client lifetime and supplies its native fetch.
     hashSweepInterval: 0,
     handlerSweepInterval: 0,
-    makeRequest: async (url, { headers, method = 'GET', signal }) => {
+    makeRequest: async (url, { headers, method = 'GET', signal, body }) => {
       const response = await fetch(url, {
         headers: headers as HeadersInit,
         method,
         signal,
+        body: body as BodyInit | null | undefined,
         redirect: 'manual',
       });
       if (response.status >= 300 && response.status < 400) {
