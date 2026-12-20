@@ -1,5 +1,10 @@
 import Anthropic, { NotFoundError } from '@anthropic-ai/sdk';
 import { DurableObject } from 'cloudflare:workers';
+import {
+  ChannelType,
+  Routes,
+  type RESTGetAPIChannelResult,
+} from 'discord-api-types/v10';
 import { createCmaClient } from './cma';
 import { createDiscordRest, describeDiscordRestError } from './discord-rest';
 import {
@@ -90,6 +95,27 @@ export class Conversation extends DurableObject<Env> {
         );
       }
     });
+  }
+
+  public async receiveGatewayMessage(message: ChannelMessage): Promise<void> {
+    if (
+      message.guildId !== this.env.DISCORD_GUILD_ID ||
+      !channelIds(this.env.DISCORD_CHANNEL_IDS).includes(message.channelId)
+    ) {
+      return;
+    }
+    const channel = (await this.rest.get(
+      Routes.channel(message.channelId),
+    )) as RESTGetAPIChannelResult;
+    if (
+      channel.id !== message.channelId ||
+      channel.type !== ChannelType.GuildText ||
+      channel.guild_id !== message.guildId ||
+      channel.nsfw === true
+    ) {
+      return;
+    }
+    await this.accept(message);
   }
 
   public async accept(message: ChannelMessage): Promise<void> {

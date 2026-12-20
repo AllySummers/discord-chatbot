@@ -1,0 +1,134 @@
+import { GatewayConnection } from '@discordkit/gateway';
+import { DurableObject } from 'cloudflare:workers';
+import * as z from 'zod';
+import type { Env } from './env';
+import { parseGatewayMessage } from './policy';
+
+const gatewayInfo = z.object({
+  url: z.url(),
+  session_start_limit: z.object({
+    remaining: z.number().int().nonnegative(),
+    reset_after: z.number().nonnegative(),
+  }),
+});
+const WATCHDOG_MS = 60_000;
+
+/** One socket per bot. The alarm restores the connection after object restart. */
+export class DiscordkitGateway extends DurableObject<Env> {
+  private connection: GatewayConnection | null = null;
+  private enabled = false;
+  private starting = false;
+
+  public async start(): Promise<{ status: string }> {
+    this.enabled = true;
+    await this.ctx.storage.put('enabled', true);
+    await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_MS);
+    await this.open();
+    return this.status();
+  }
+
+  public async stop(): Promise<{ status: string }> {
+    this.enabled = false;
+    await this.ctx.storage.put('enabled', false);
+    await this.ctx.storage.deleteAlarm();
+    this.connection?.close();
+    this.connection = null;
+    return this.status();
+  }
+
+  public async status(): Promise<{ status: string }> {
+    return {
+      status: this.connection?.state ?? (this.enabled ? 'waiting' : 'stopped'),
+    };
+  }
+
+  public async alarm(): Promise<void> {
+    this.enabled = (await this.ctx.storage.get<boolean>('enabled')) === true;
+    if (!this.enabled) {
+      return;
+    }
+    await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_MS);
+    await this.open();
+  }
+
+  private async open(): Promise<void> {
+    if (this.starting || this.connection || !this.enabled) {
+      return;
+    }
+    this.starting = true;
+    try {
+      const response = await fetch('https://discord.com/api/v10/gateway/bot', {
+        headers: { Authorization: `Bot ${this.env.DISCORD_BOT_TOKEN}` },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) {
+        throw new Error('Gateway metadata request failed');
+      }
+      const info = gatewayInfo.parse(await response.json());
+      if (!this.enabled) {
+        return;
+      }
+      if (info.session_start_limit.remaining === 0) {
+        await this.ctx.storage.setAlarm(
+          Date.now() +
+            Math.max(info.session_start_limit.reset_after, WATCHDOG_MS),
+        );
+        return;
+      }
+      const connection = new GatewayConnection({
+        token: this.env.DISCORD_BOT_TOKEN,
+        intents: ['GUILDS', 'GUILD_MESSAGES', 'MESSAGE_CONTENT'],
+        url: info.url,
+      });
+      connection.onDispatch((event) => {
+        const message = parseGatewayMessage(
+          { type: `GATEWAY_${event.type}`, data: event.data },
+          this.env,
+        );
+        if (message) {
+          this.ctx.waitUntil(this.deliver(message));
+        }
+      });
+      connection.onStateChange((state) => {
+        if (state === 'closed' && this.enabled) {
+          this.enabled = false;
+          this.ctx.waitUntil(this.disableAfterFatal());
+        }
+      });
+      connection.onError(() =>
+        console.error('discord-gateway: fatal protocol error'),
+      );
+      this.connection = connection;
+      connection.connect();
+    } catch {
+      console.error('discord-gateway: connection attempt failed');
+      this.connection = null;
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  private async disableAfterFatal(): Promise<void> {
+    await this.ctx.storage.put('enabled', false);
+    await this.ctx.storage.deleteAlarm();
+  }
+
+  private async deliver(
+    message: ReturnType<typeof parseGatewayMessage> & {},
+  ): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- retry a failed handoff
+        await this.env.CONVERSATIONS.getByName(
+          `${message.guildId}:${message.channelId}`,
+        ).receiveGatewayMessage(message);
+        return;
+      } catch {
+        console.error('discord-gateway: message handoff failed', {
+          attempt: attempt + 1,
+        });
+      }
+    }
+  }
+}

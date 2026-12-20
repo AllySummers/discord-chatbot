@@ -1,0 +1,145 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DiscordkitGateway } from '../src/discordkit-gateway';
+import type { Env } from '../src/env';
+
+const guild = '100000000000000001';
+const channel = '100000000000000002';
+const bot = '100000000000000003';
+const user = '100000000000000004';
+
+class MockSocket {
+  public static sockets: MockSocket[] = [];
+  public readyState = 1;
+  public handlers = new Map<
+    string,
+    (event: { data?: string; code?: number }) => void
+  >();
+  constructor(public url: string) {
+    MockSocket.sockets.push(this);
+  }
+  public addEventListener(
+    type: string,
+    handler: (event: { data?: string; code?: number }) => void,
+  ): void {
+    this.handlers.set(type, handler);
+  }
+  // oxlint-disable-next-line eslint/class-methods-use-this -- minimal socket mock
+  public send(): void {
+    /* not needed */
+  }
+  public close(code = 1000): void {
+    this.handlers.get('close')?.({ code });
+  }
+  public receive(value: unknown): void {
+    this.handlers.get('message')?.({ data: JSON.stringify(value) });
+  }
+}
+
+const setup = (remaining = 1) => {
+  const values = new Map<string, unknown>();
+  let alarm: number | null = null;
+  const work: Array<Promise<unknown>> = [];
+  const storage = {
+    get: async (key: string) => values.get(key),
+    put: async (key: string, value: unknown) => {
+      values.set(key, value);
+    },
+    setAlarm: async (time: number) => {
+      alarm = time;
+    },
+    deleteAlarm: async () => {
+      alarm = null;
+    },
+  };
+  const accept = vi
+    .fn<(message: unknown) => Promise<void>>()
+    .mockResolvedValue(undefined);
+  const env = {
+    DISCORD_BOT_TOKEN: 'token',
+    DISCORD_GUILD_ID: guild,
+    DISCORD_CHANNEL_IDS: channel,
+    DISCORD_APPLICATION_ID: bot,
+    CONVERSATIONS: { getByName: () => ({ receiveGatewayMessage: accept }) },
+  } as unknown as Env;
+  const context = {
+    storage,
+    waitUntil: (promise: Promise<unknown>) => {
+      work.push(promise);
+    },
+  } as unknown as DurableObjectState;
+  vi.stubGlobal('WebSocket', MockSocket);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>().mockImplementation(async () =>
+      Response.json({
+        url: 'wss://gateway.discord.gg',
+        session_start_limit: { remaining, reset_after: 120_000 },
+      }),
+    ),
+  );
+  return {
+    gateway: new DiscordkitGateway(context, env),
+    context,
+    env,
+    values,
+    work,
+    accept,
+    alarm: () => alarm,
+  };
+};
+
+describe('Discordkit Gateway object', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    MockSocket.sockets = [];
+  });
+
+  it('hands an eligible event directly to its conversation and stops persistently', async () => {
+    const { gateway, work, accept, values, alarm } = setup();
+    await gateway.start();
+    const socket = MockSocket.sockets[0]!;
+    socket.receive({
+      op: 0,
+      s: 1,
+      t: 'MESSAGE_CREATE',
+      d: {
+        id: '100000000000000005',
+        guild_id: guild,
+        channel_id: channel,
+        type: 0,
+        author: { id: user },
+        content: 'hello',
+      },
+    });
+    await Promise.all(work);
+    expect(accept).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        guildId: guild,
+        channelId: channel,
+        text: 'hello',
+      }),
+    );
+    await gateway.stop();
+    expect(values.get('enabled')).toBe(false);
+    expect(alarm()).toBeNull();
+    await gateway.alarm();
+    expect(MockSocket.sockets).toHaveLength(1);
+  });
+
+  it('recovers an enabled object after restart and honors the identify budget', async () => {
+    const { gateway, context, env, alarm } = setup();
+    await gateway.start();
+    const recovered = new DiscordkitGateway(context, env);
+    await recovered.alarm();
+    expect(MockSocket.sockets).toHaveLength(2);
+    await recovered.stop();
+    await gateway.stop();
+    vi.unstubAllGlobals();
+    MockSocket.sockets = [];
+    const limited = setup(0);
+    await limited.gateway.start();
+    expect(MockSocket.sockets).toHaveLength(0);
+    expect(limited.alarm()).toBeGreaterThan(Date.now() + 60_000);
+    expect(alarm()).toBeNull();
+  });
+});
