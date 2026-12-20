@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { discord } from '@discordkit/client';
 import { Conversation } from '../src/conversation';
 import type { Env } from '../src/env';
 import type { ChannelMessage } from '../src/policy';
@@ -73,12 +74,17 @@ const setup = (
     ...options,
   } as unknown as Env;
   let alarm: number | null = null;
+  let alarmFails = false;
   const ctx = {
     blockConcurrencyWhile: (callback: () => Promise<void>) => callback(),
     storage: {
       sql,
       getAlarm: async () => alarm,
       setAlarm: async (at: number) => {
+        if (alarmFails) {
+          alarmFails = false;
+          throw new Error('alarm failed');
+        }
         alarm = at;
       },
     },
@@ -89,7 +95,15 @@ const setup = (
     alarm = null;
     await conversation.alarm();
   };
-  return { db, conversation, runTool, tick };
+  return {
+    db,
+    conversation,
+    runTool,
+    tick,
+    failNextAlarm: () => {
+      alarmFails = true;
+    },
+  };
 };
 
 const events = (...entries: unknown[]) =>
@@ -131,7 +145,39 @@ describe('Discord conversation queue', () => {
   });
   afterEach(() => {
     vi.resetAllMocks();
+    vi.unstubAllGlobals();
+    discord.clearSession();
     vi.useRealTimers();
+  });
+
+  it('does not deduplicate a message before its recovery alarm is scheduled', async () => {
+    const { conversation, db, failNextAlarm } = setup();
+    failNextAlarm();
+    await expect(conversation.accept(incoming('retry'))).rejects.toThrow(
+      'alarm failed',
+    );
+    expect(db.prepare('SELECT id FROM seen_messages').all()).toEqual([]);
+    await conversation.accept(incoming('retry'));
+    expect(db.prepare('SELECT id FROM jobs').all()).toEqual([{ id: 'retry' }]);
+    db.close();
+  });
+
+  it('accepts only verified guild text channels from the gateway', async () => {
+    const { conversation, db } = setup();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ id: channel, guild_id: guild, type: 11 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ id: channel, guild_id: guild, type: 0 }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    await conversation.receiveGatewayMessage(incoming('thread'));
+    expect(db.prepare('SELECT id FROM jobs').all()).toEqual([]);
+    await conversation.receiveGatewayMessage(incoming('valid'));
+    expect(db.prepare('SELECT id FROM jobs').all()).toEqual([{ id: 'valid' }]);
+    db.close();
   });
 
   it('bypasses classification for direct requests, keeps the session, and discards final text', async () => {

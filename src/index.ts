@@ -1,9 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
 
 export { Conversation } from './conversation';
-export { DiscordkitGateway } from './discordkit-gateway';
-export { DiscordGatewayDO } from './gateway/durable-object';
-export { IngressAgent } from './ingress';
+export { DiscordkitGateway as DiscordGatewayDO } from './discordkit-gateway';
+
+// Retain deployed namespaces without routing new work into them.
+export class IngressAgent extends DurableObject {}
 export { default } from './app';
 
 // Existing deployments have this namespace. No binding or code path uses it.

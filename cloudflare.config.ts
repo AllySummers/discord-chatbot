@@ -36,12 +36,7 @@ export default defineConfig({
       CMA_AGENT_ID: bindings.text(process.env.CMA_AGENT_ID ?? ''),
       CMA_ENVIRONMENT_ID: bindings.text(process.env.CMA_ENVIRONMENT_ID ?? ''),
       CMA_MEMORY_STORE_ID: bindings.text(process.env.CMA_MEMORY_STORE_ID ?? ''),
-      INGRESS: bindings.durableObject({
-        worker: workerName,
-        exportName: 'IngressAgent',
-      }),
       DISCORD_BOT_TOKEN: bindings.secret(),
-      GATEWAY_BRIDGE_SECRET: bindings.secret(),
       GATEWAY_ADMIN_SECRET: bindings.secret(),
       DISCORD_APPLICATION_ID: bindings.text(
         process.env.DISCORD_APPLICATION_ID ?? '',

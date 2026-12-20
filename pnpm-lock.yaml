@@ -182,8 +182,8 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@discordkit/core@4.3.0': 02fcbd45f80d1aa9f17637870b80fa91e537f79152b551848b7ea3d4ad206c68
-  '@discordkit/gateway@1.0.4': f325e07171d3fbc482f6ef87bd8c96babec74b193503702e6c475a9db88d55e6
+  '@discordkit/core@4.3.0': c1b1048debcbf283cb3c5ad8fe3c158f89b1f1bfdfa155530a71bad1ad626299
+  '@discordkit/gateway@1.0.4': 0420d3d0734b00048edeace175cc37ea272150b04cd0624be62cbbc0543f59d8
 
 importers:
 
@@ -192,15 +192,12 @@ importers:
       '@anthropic-ai/sdk':
         specifier: 1.23.0
         version: 1.23.0(zod@4.6.6)
-      '@discordjs/rest':
-        specifier: 2.6.3
-        version: 2.6.3
       '@discordkit/client':
         specifier: 4.6.0
         version: 4.6.0(valibot@1.6.0(typescript@7.1.2))
       '@discordkit/gateway':
         specifier: 1.0.4
-        version: 1.0.4(patch_hash=f325e07171d3fbc482f6ef87bd8c96babec74b193503702e6c475a9db88d55e6)(valibot@1.6.0(typescript@7.1.2))
+        version: 1.0.4(patch_hash=0420d3d0734b00048edeace175cc37ea272150b04cd0624be62cbbc0543f59d8)(valibot@1.6.0(typescript@7.1.2))
       discord-api-types:
         specifier: 0.38.64
         version: 0.38.64
@@ -316,18 +313,6 @@ packages:
   '@cspotcode/source-map-support@0.8.1':
     resolution: {integrity: sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==}
     engines: {node: '>=12'}
-
-  '@discordjs/collection@2.1.1':
-    resolution: {integrity: sha512-LiSusze9Tc7qF03sLCujF5iZp7K+vRNEDBZ86FT9aQAv3vxMLihUvKvpsCWiQ2DJq1tVckopKm1rxomgNUc9hg==}
-    engines: {node: '>=18'}
-
-  '@discordjs/rest@2.6.3':
-    resolution: {integrity: sha512-wvOylxNYJkwKjctS/Mn5GP1w9r3/rzyH+ThD1JlAca6zEdlHs8QWBBUQJpU5Q+W6DoIj/Ljh1IPlZs7hTU+UAg==}
-    engines: {node: '>=18'}
-
-  '@discordjs/util@1.2.0':
-    resolution: {integrity: sha512-3LKP7F2+atl9vJFhaBjn4nOaSWahZ/yWjOvA4e5pnXkt2qyXRCHLxoBQy81GFtLGCq7K9lPm9R517M1U+/90Qg==}
-    engines: {node: '>=18'}
 
   '@discordkit/client@4.6.0':
     resolution: {integrity: sha512-vodip1bQuAwYRKuS6VmEo9n1CcDnlrzfojqiuZBpm+UG+LQezO4alr8Tw+S4eWu/GRvQkVJ83AFnnHoyGW4uxA==}
@@ -886,14 +871,6 @@ packages:
   '@rolldown/pluginutils@1.1.2':
     resolution: {integrity: sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==}
 
-  '@sapphire/async-queue@1.5.5':
-    resolution: {integrity: sha512-cvGzxbba6sav2zZkH8GPf2oGk9yYoD5qrNWdu9fRehifgnFZJMV+nuy2nON2roRO4yQQ+v7MK/Pktl/HgfsUXg==}
-    engines: {node: '>=v14.0.0', npm: '>=7.0.0'}
-
-  '@sapphire/snowflake@3.5.5':
-    resolution: {integrity: sha512-xzvBr1Q1c4lCe7i6sRnrofxeO1QTP/LKQ6A6qy0iB4x5yfiSfARMEQEghojzTNALDTcv8En04qYNIco9/K9eZQ==}
-    engines: {node: '>=v14.0.0', npm: '>=7.0.0'}
-
   '@sindresorhus/is@7.2.0':
     resolution: {integrity: sha512-P1Cz1dWaFfR4IR+U13mqqiGsLFf1KbayybWwdd2vfctdV6hDpUkgCY0nKOLLTMSoRd/jJNjtbqzf13K8DCCXQw==}
     engines: {node: '>=18'}
@@ -1059,10 +1036,6 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@vladfrangu/async_event_emitter@2.4.7':
-    resolution: {integrity: sha512-Xfe6rpCTxSxfbswi/W/Pz7zp1WWSNn4A0eW4mLkQUewCrXXtMj31lCg+iQyTkh/CkusZSq9eDflu7tjEDXUY6g==}
-    engines: {node: '>=v14.0.0', npm: '>=7.0.0'}
-
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
     engines: {node: '>=12'}
@@ -1203,9 +1176,6 @@ packages:
     resolution: {integrity: sha512-WkUDrojuJs0xkgGf2udWxa3yGBRxPtxUkB79i6aCZLRgc7PM8fZe9TosfPDcvEpQZbuFASnHYmRLBLUbmLOIIA==}
     engines: {node: '>= 12.0.0'}
 
-  magic-bytes.js@1.13.1:
-    resolution: {integrity: sha512-x5sn4UX2k5gCWlcfmoFwG4TPie8+dctESyqOBdhB5p6MsgWXdBKGmt9nXPObj/JI50TTL928lc5Yt1WntMn1bw==}
-
   magic-string@1.5.1:
     resolution: {integrity: sha512-moag5MKy0yEu7j9XCuhob2sKCCnflNEAS3hIDi1Pra8zmU+V+A2rLXYzIvibdYWyAXW6ZPhYBMcgGsweR+uEWA==}
 
@@ -1338,10 +1308,6 @@ packages:
 
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
-
-  undici@6.29.2:
-    resolution: {integrity: sha512-C+UmjyhIX6k9Mtr3VtxoPU6FmxV44MSEX/y/TSJG67OkAAYdrCUyBf9V9WGGejinKm/x3vj9CYCTmF5NV0cq2w==}
-    engines: {node: '>=18.17'}
 
   undici@8.13.1:
     resolution: {integrity: sha512-Kt7EaPjh0s93lJH/PmW3d5rhkcpUa6fS3jqZ7+YGxNd9L7Xy/i827xe4C2uhhq+pJebM4tQOl5AgHmW11G5Skg==}
@@ -1549,37 +1515,19 @@ snapshots:
     dependencies:
       '@jridgewell/trace-mapping': 0.3.9
 
-  '@discordjs/collection@2.1.1': {}
-
-  '@discordjs/rest@2.6.3':
-    dependencies:
-      '@discordjs/collection': 2.1.1
-      '@discordjs/util': 1.2.0
-      '@sapphire/async-queue': 1.5.5
-      '@sapphire/snowflake': 3.5.5
-      '@vladfrangu/async_event_emitter': 2.4.7
-      discord-api-types: 0.38.64
-      magic-bytes.js: 1.13.1
-      tslib: 2.9.1
-      undici: 6.29.2
-
-  '@discordjs/util@1.2.0':
-    dependencies:
-      discord-api-types: 0.38.64
-
   '@discordkit/client@4.6.0(valibot@1.6.0(typescript@7.1.2))':
     dependencies:
-      '@discordkit/core': 4.3.0(patch_hash=02fcbd45f80d1aa9f17637870b80fa91e537f79152b551848b7ea3d4ad206c68)(valibot@1.6.0(typescript@7.1.2))
+      '@discordkit/core': 4.3.0(patch_hash=c1b1048debcbf283cb3c5ad8fe3c158f89b1f1bfdfa155530a71bad1ad626299)(valibot@1.6.0(typescript@7.1.2))
       valibot: 1.6.0(typescript@7.1.2)
 
-  '@discordkit/core@4.3.0(patch_hash=02fcbd45f80d1aa9f17637870b80fa91e537f79152b551848b7ea3d4ad206c68)(valibot@1.6.0(typescript@7.1.2))':
+  '@discordkit/core@4.3.0(patch_hash=c1b1048debcbf283cb3c5ad8fe3c158f89b1f1bfdfa155530a71bad1ad626299)(valibot@1.6.0(typescript@7.1.2))':
     dependencies:
       valibot: 1.6.0(typescript@7.1.2)
 
-  '@discordkit/gateway@1.0.4(patch_hash=f325e07171d3fbc482f6ef87bd8c96babec74b193503702e6c475a9db88d55e6)(valibot@1.6.0(typescript@7.1.2))':
+  '@discordkit/gateway@1.0.4(patch_hash=0420d3d0734b00048edeace175cc37ea272150b04cd0624be62cbbc0543f59d8)(valibot@1.6.0(typescript@7.1.2))':
     dependencies:
       '@discordkit/client': 4.6.0(valibot@1.6.0(typescript@7.1.2))
-      '@discordkit/core': 4.3.0(patch_hash=02fcbd45f80d1aa9f17637870b80fa91e537f79152b551848b7ea3d4ad206c68)(valibot@1.6.0(typescript@7.1.2))
+      '@discordkit/core': 4.3.0(patch_hash=c1b1048debcbf283cb3c5ad8fe3c158f89b1f1bfdfa155530a71bad1ad626299)(valibot@1.6.0(typescript@7.1.2))
       valibot: 1.6.0(typescript@7.1.2)
 
   '@emnapi/runtime@1.11.3':
@@ -1889,10 +1837,6 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.2': {}
 
-  '@sapphire/async-queue@1.5.5': {}
-
-  '@sapphire/snowflake@3.5.5': {}
-
   '@sindresorhus/is@7.2.0': {}
 
   '@speed-highlight/core@1.2.24': {}
@@ -1989,8 +1933,6 @@ snapshots:
       vite: 8.4.4(@types/node@26.6.12)
 
   '@vitest/spy@5.1.2': {}
-
-  '@vladfrangu/async_event_emitter@2.4.7': {}
 
   assertion-error@2.0.1: {}
 
@@ -2090,8 +2032,6 @@ snapshots:
       lightningcss-linux-x64-musl: 1.33.0
       lightningcss-win32-arm64-msvc: 1.33.0
       lightningcss-win32-x64-msvc: 1.33.0
-
-  magic-bytes.js@1.13.1: {}
 
   magic-string@1.5.1:
     dependencies:
@@ -2259,7 +2199,8 @@ snapshots:
 
   ts-algebra@2.0.0: {}
 
-  tslib@2.9.1: {}
+  tslib@2.9.1:
+    optional: true
 
   typescript@7.1.2:
     optionalDependencies:
@@ -2286,8 +2227,6 @@ snapshots:
       '@typescript/typescript-win32-x64': 7.1.2
 
   undici-types@8.9.0: {}
-
-  undici@6.29.2: {}
 
   undici@8.13.1: {}
 

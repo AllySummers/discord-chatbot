@@ -1,3 +1,4 @@
+import * as z from 'zod';
 import type { Env } from './env';
 
 /** Validate a raw Discord Gateway message before routing it. */
@@ -40,11 +41,45 @@ export const channelIds = (value = '') =>
 const snowflake = (value: unknown): value is string =>
   typeof value === 'string' && /^\d{17,20}$/.test(value);
 
-interface GatewayAuthor {
-  id?: unknown;
-  username?: unknown;
-  global_name?: unknown;
-}
+const gatewayAuthor = z.object({
+  id: z.unknown().optional(),
+  username: z.unknown().optional(),
+  global_name: z.unknown().optional(),
+});
+const gatewayMessage = z.object({
+  id: z.string(),
+  guild_id: z.string(),
+  channel_id: z.string(),
+  type: z.number().optional(),
+  author: gatewayAuthor.extend({
+    id: z.string(),
+    bot: z.unknown().optional(),
+    system: z.unknown().optional(),
+  }),
+  member: z.object({ nick: z.unknown().optional() }).nullish(),
+  content: z.unknown().optional(),
+  timestamp: z.unknown().optional(),
+  webhook_id: z.unknown().optional(),
+  mentions: z.array(gatewayAuthor.nullish()).optional(),
+  message_reference: z
+    .object({
+      message_id: z.unknown().optional(),
+      channel_id: z.string().optional(),
+    })
+    .nullish(),
+  referenced_message: z
+    .object({
+      author: gatewayAuthor.nullish(),
+      content: z.unknown().optional(),
+      id: z.string().optional(),
+      channel_id: z.string().optional(),
+    })
+    .nullish(),
+});
+const gatewayEnvelope = z.object({
+  type: z.literal('GATEWAY_MESSAGE_CREATE'),
+  data: gatewayMessage,
+});
 
 const clipped = (value: unknown, max: number) =>
   typeof value === 'string' ? value.slice(0, max) : '';
@@ -68,39 +103,18 @@ export const parseGatewayMessage = (
     'DISCORD_GUILD_ID' | 'DISCORD_CHANNEL_IDS' | 'DISCORD_APPLICATION_ID'
   >,
 ): ChannelMessage | undefined => {
-  const envelope = event as { type?: unknown; data?: unknown } | null;
+  const parsed = gatewayEnvelope.safeParse(event);
   if (
-    envelope?.type !== 'GATEWAY_MESSAGE_CREATE' ||
+    !parsed.success ||
     !isAllowedMessage(
-      envelope.data,
+      parsed.data.data,
       env.DISCORD_GUILD_ID,
       channelIds(env.DISCORD_CHANNEL_IDS),
     )
   ) {
     return;
   }
-  const data = envelope.data as {
-    id: string;
-    guild_id: string;
-    channel_id: string;
-    type?: number;
-    author: GatewayAuthor & { id: string; system?: boolean };
-    member?: { nick?: string };
-    content?: unknown;
-    timestamp?: unknown;
-    mentions?: GatewayAuthor[];
-    message_reference?: {
-      message_id?: unknown;
-      type?: number;
-      channel_id?: string;
-    };
-    referenced_message?: {
-      author?: GatewayAuthor;
-      content?: unknown;
-      id?: string;
-      channel_id?: string;
-    };
-  };
+  const { data } = parsed.data;
   const bot = env.DISCORD_APPLICATION_ID;
   if (
     !snowflake(bot) ||

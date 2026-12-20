@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DiscordAPIError } from '@discordkit/client';
-import { createDiscordRest } from '../src/discord-rest';
 import { runDiscordTool } from '../src/discord-tools';
 
 const guild = '100000000000000001';
@@ -41,20 +40,18 @@ const run = (name: string, args: object) =>
 describe('Discord tools', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('forwards JSON request bodies to Discord', async () => {
+  it('does not follow redirects with bot credentials', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ id: message }));
+      .mockResolvedValueOnce(Response.redirect('https://example.invalid/'));
     vi.stubGlobal('fetch', fetchMock);
-    await createDiscordRest('token').post(`/channels/${origin}/messages`, {
-      body: { content: 'Hello', allowed_mentions: { parse: [] } },
-    });
-    const init = fetchMock.mock.calls[0]?.[1];
-    expect(init?.method).toBe('POST');
-    expect(JSON.parse(String(init?.body))).toEqual({
-      content: 'Hello',
-      allowed_mentions: { parse: [] },
-    });
+    await expect(
+      run('discord_send_message', { content: 'hello' }),
+    ).rejects.toMatchObject({ status: 302 });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ redirect: 'manual' }),
+    );
   });
 
   it('posts inline with mention notifications disabled and a stable nonce', async () => {

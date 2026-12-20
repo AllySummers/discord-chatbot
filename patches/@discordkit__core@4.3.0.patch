@@ -1,12 +1,13 @@
 diff --git a/dist/requests/DiscordSession.mjs b/dist/requests/DiscordSession.mjs
-index 6a0e151ed1bf58be653f48abdb478b113ecec5c628a539bd1661c4191e707691..31a3a1eb9634feb13c4729cc10c4205dade786a256c60a81693193ba5d136bd9 100644
+index 6a0e151ed1bf58be653f48abdb478b113ecec5c628a539bd1661c4191e707691..2a10bfeccb3a0fa33a92b6469f2498fd5b2bdcb75bd7aab1fda68a72cbf09847 100644
 --- a/dist/requests/DiscordSession.mjs
 +++ b/dist/requests/DiscordSession.mjs
-@@ -238,6 +238,7 @@ var DiscordSession = class {
+@@ -238,6 +238,8 @@ var DiscordSession = class {
  		if (request.body && !(request.body instanceof FormData)) headers[`Content-Type`] = `application/json`;
  		const response = await fetch(request.resource.toString(), {
  			method: request.method,
 +			redirect: `manual`,
++			signal: AbortSignal.timeout(5e3),
  			body: request.body,
  			headers
  		});

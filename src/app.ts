@@ -66,65 +66,8 @@ const configuredSecret = (value: string | undefined): value is string =>
 
 const validSecrets = (env: Env): boolean =>
   configuredSecret(env.GATEWAY_ADMIN_SECRET) &&
-  configuredSecret(env.GATEWAY_BRIDGE_SECRET) &&
   !!env.DISCORD_BOT_TOKEN &&
-  env.GATEWAY_ADMIN_SECRET !== env.GATEWAY_BRIDGE_SECRET &&
-  env.GATEWAY_ADMIN_SECRET !== env.DISCORD_BOT_TOKEN &&
-  env.GATEWAY_BRIDGE_SECRET !== env.DISCORD_BOT_TOKEN;
-
-app.post('/internal/gateway', async (c) => {
-  if (!validSecrets(c.env)) {
-    return c.text('Not configured', 503);
-  }
-  if (c.req.header('x-discord-gateway-token') !== c.env.GATEWAY_BRIDGE_SECRET) {
-    return c.text('Unauthorized', 401);
-  }
-  const length = Number(c.req.header('content-length'));
-  if (!Number.isFinite(length) || length <= 0 || length > 131_072) {
-    return c.text('Invalid size', 413);
-  }
-  const reader = c.req.raw.body?.getReader();
-  if (!reader) {
-    return c.text('Invalid request', 400);
-  }
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  while (true) {
-    // oxlint-disable-next-line no-await-in-loop -- intentional
-    const { value, done } = await reader.read();
-    if (done) {
-      break;
-    }
-    size += value.byteLength;
-    if (size > 131_072) {
-      // oxlint-disable-next-line no-await-in-loop -- intentional
-      await reader.cancel();
-      return c.text('Invalid size', 413);
-    }
-    chunks.push(value);
-  }
-  const body = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  const raw = new TextDecoder().decode(body);
-  let event: unknown;
-  try {
-    event = JSON.parse(raw);
-  } catch {
-    return c.text('Invalid request', 400);
-  }
-  try {
-    const ingress = c.env.INGRESS.get(c.env.INGRESS.idFromName('default'));
-    const status = await ingress.receive(event);
-    return new Response(null, { status });
-  } catch {
-    console.error('discord-ingress: dispatch failed');
-    return c.text('Unavailable', 503);
-  }
-});
+  env.GATEWAY_ADMIN_SECRET !== env.DISCORD_BOT_TOKEN;
 
 app.post('/admin/gateway/:action', async (c) => {
   if (!validSecrets(c.env)) {
@@ -142,7 +85,7 @@ app.post('/admin/gateway/:action', async (c) => {
     case 'status':
       return c.json(await gateway.status());
     case 'stop':
-      return c.json(await gateway.disconnect());
+      return c.json(await gateway.stop());
     case 'start': {
       if (
         !c.env.DISCORD_APPLICATION_ID ||
@@ -151,28 +94,8 @@ app.post('/admin/gateway/:action', async (c) => {
       ) {
         return c.text('Not configured', 503);
       }
-      let url: URL;
-      try {
-        url = new URL(c.env.PUBLIC_BASE_URL);
-      } catch {
-        return c.text('Not configured', 503);
-      }
-      if (
-        url.protocol !== 'https:' ||
-        url.username ||
-        url.password ||
-        url.pathname !== '/' ||
-        url.search ||
-        url.hash
-      ) {
-        return c.text('Not configured', 503);
-      }
-      const result = await gateway.start({
-        botToken: c.env.DISCORD_BOT_TOKEN,
-        webhookSecret: c.env.GATEWAY_BRIDGE_SECRET,
-        webhookUrl: new URL('/internal/gateway', url).href,
-      });
-      return c.json(result, 'error' in result ? 503 : 200);
+      const result = await gateway.start();
+      return c.json(result);
     }
     default:
       return c.notFound();

@@ -124,6 +124,17 @@ export class Conversation extends DurableObject<Env> {
     ) {
       return;
     }
+    const ambient = !message.explicit;
+    const eligible =
+      !ambient ||
+      channelIds(this.env.DISCORD_AMBIENT_CHANNEL_IDS).includes(
+        message.channelId,
+      );
+    // The alarm must survive before an accepted job is recorded, so a failed
+    // RPC can be retried without leaving a deduplicated job asleep forever.
+    if (eligible && !(await this.ctx.storage.getAlarm())) {
+      await this.ctx.storage.setAlarm(now + (ambient ? BATCH_DELAY : 1000));
+    }
     sql.exec('DELETE FROM seen_messages WHERE seen_at < ?', now - 7 * DAY);
     if (
       sql
@@ -134,7 +145,6 @@ export class Conversation extends DurableObject<Env> {
     }
     sql.exec('INSERT INTO seen_messages VALUES (?, ?)', message.id, now);
     this.recordRecent(message, now);
-    const ambient = !message.explicit;
     if (
       ambient &&
       !channelIds(this.env.DISCORD_AMBIENT_CHANNEL_IDS).includes(
@@ -184,9 +194,6 @@ export class Conversation extends DurableObject<Env> {
       ambient ? 'ambient' : 'queued',
       now,
     );
-    if (!(await this.ctx.storage.getAlarm())) {
-      await this.ctx.storage.setAlarm(now + (ambient ? BATCH_DELAY : 1000));
-    }
   }
 
   private recordRecent(message: ChannelMessage, now: number): void {

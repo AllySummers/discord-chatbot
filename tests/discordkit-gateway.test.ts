@@ -94,6 +94,7 @@ const setup = (remaining = 1) => {
 describe('Discordkit Gateway object', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.useRealTimers();
     MockSocket.sockets = [];
   });
 
@@ -154,6 +155,41 @@ describe('Discordkit Gateway object', () => {
       d: { token: 'token', session_id: 'saved', seq: 4 },
     });
     await recovered.stop();
+    await gateway.stop();
+  });
+
+  it('stops on fatal close and allows an explicit restart', async () => {
+    const { gateway, values, work, alarm } = setup();
+    await gateway.start();
+    MockSocket.sockets[0]!.close(4004);
+    await Promise.all(work);
+    expect(values.get('enabled')).toBe(false);
+    expect(alarm()).toBeNull();
+    await gateway.start();
+    expect(MockSocket.sockets).toHaveLength(2);
+    await gateway.stop();
+  });
+
+  it('does not identify again when a reconnect exhausts its budget', async () => {
+    vi.useFakeTimers();
+    const { gateway, work, alarm } = setup(1);
+    await gateway.start();
+    const first = MockSocket.sockets[0]!;
+    first.receive({ op: 10, d: { heartbeat_interval: 60_000 } });
+    expect(first.sent).toContainEqual(expect.objectContaining({ op: 2 }));
+    first.receive({
+      op: 0,
+      s: 1,
+      t: 'READY',
+      d: { session_id: 'session', resume_gateway_url: 'wss://gateway.example' },
+    });
+    first.receive({ op: 9, d: false });
+    await vi.advanceTimersByTimeAsync(1000);
+    const next = MockSocket.sockets[1]!;
+    next.receive({ op: 10, d: { heartbeat_interval: 60_000 } });
+    await Promise.all(work);
+    expect(next.sent).not.toContainEqual(expect.objectContaining({ op: 2 }));
+    expect(alarm()).toBeGreaterThan(Date.now() + 60_000);
     await gateway.stop();
   });
 

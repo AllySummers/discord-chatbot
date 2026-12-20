@@ -5,7 +5,7 @@ import type { Env } from './env';
 import { parseGatewayMessage } from './policy';
 
 const gatewayInfo = z.object({
-  url: z.url(),
+  url: z.url().refine((value) => new URL(value).protocol === 'wss:'),
   session_start_limit: z.object({
     remaining: z.number().int().nonnegative(),
     reset_after: z.number().nonnegative(),
@@ -24,8 +24,10 @@ export class DiscordkitGateway extends DurableObject<Env> {
   private enabled = false;
   private starting = false;
   private sessionWrites: Promise<void> = Promise.resolve();
+  private fatalWrite: Promise<void> = Promise.resolve();
 
   public async start(): Promise<{ status: string }> {
+    await this.fatalWrite;
     this.enabled = true;
     await this.ctx.storage.put('enabled', true);
     await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_MS);
@@ -45,8 +47,10 @@ export class DiscordkitGateway extends DurableObject<Env> {
   }
 
   public async status(): Promise<{ status: string }> {
+    const enabled =
+      this.enabled || (await this.ctx.storage.get<boolean>('enabled')) === true;
     return {
-      status: this.connection?.state ?? (this.enabled ? 'waiting' : 'stopped'),
+      status: this.connection?.state ?? (enabled ? 'waiting' : 'stopped'),
     };
   }
 
@@ -90,18 +94,38 @@ export class DiscordkitGateway extends DurableObject<Env> {
         );
         return;
       }
+      let { remaining } = info.session_start_limit;
+      const resetAt = Date.now() + info.session_start_limit.reset_after;
+      let identifyDeferred = false;
       const connection = new GatewayConnection({
         token: this.env.DISCORD_BOT_TOKEN,
         intents: ['GUILDS', 'GUILD_MESSAGES', 'MESSAGE_CONTENT'],
         url: info.url,
         ...(saved.success ? { resumeSession: saved.data } : {}),
+        beforeIdentify: () => {
+          if (remaining > 0) {
+            remaining -= 1;
+            return true;
+          }
+          identifyDeferred = true;
+          this.ctx.waitUntil(
+            this.ctx.storage.setAlarm(
+              Math.max(resetAt, Date.now() + WATCHDOG_MS),
+            ),
+          );
+          return false;
+        },
         onSessionChange: (snapshot) => {
-          // oxlint-disable-next-line promise/always-return -- storage writes return no value
-          this.sessionWrites = this.sessionWrites.then(async () => {
-            await (snapshot
-              ? this.ctx.storage.put('session', snapshot)
-              : this.ctx.storage.delete('session'));
-          });
+          this.sessionWrites = this.sessionWrites
+            // oxlint-disable-next-line promise/always-return -- storage writes return no value
+            .then(async () => {
+              await (snapshot
+                ? this.ctx.storage.put('session', snapshot)
+                : this.ctx.storage.delete('session'));
+            })
+            .catch(() =>
+              console.error('discord-gateway: session storage failed'),
+            );
           this.ctx.waitUntil(this.sessionWrites);
         },
       });
@@ -116,8 +140,12 @@ export class DiscordkitGateway extends DurableObject<Env> {
       });
       connection.onStateChange((state) => {
         if (state === 'closed' && this.enabled) {
-          this.enabled = false;
-          this.ctx.waitUntil(this.disableAfterFatal());
+          this.connection = null;
+          if (!identifyDeferred) {
+            this.enabled = false;
+            this.fatalWrite = this.disableAfterFatal();
+            this.ctx.waitUntil(this.fatalWrite);
+          }
         }
       });
       connection.onError(() =>

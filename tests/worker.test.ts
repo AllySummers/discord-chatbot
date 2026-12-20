@@ -4,31 +4,32 @@ import app from '../src/app';
 import type { Env } from '../src/env';
 
 const admin = 'a'.repeat(32);
-const bridge = 'b'.repeat(32);
 const makeEnv = () => {
-  const receive = vi.fn(async () => 204);
-  const start = vi.fn(async () => ({ status: 'connecting' }));
+  const start = vi.fn<() => Promise<{ status: string }>>(async () => ({
+    status: 'connecting',
+  }));
   const gateway = {
     start,
-    status: vi.fn(async () => ({ status: 'disconnected' })),
-    disconnect: vi.fn(),
+    status: vi.fn<() => Promise<{ status: string }>>(async () => ({
+      status: 'disconnected',
+    })),
+    stop: vi.fn<() => Promise<{ status: string }>>(async () => ({
+      status: 'stopped',
+    })),
   };
   const namespace = (stub: unknown) => ({
     idFromName: () => 'id',
     get: () => stub,
   });
   return {
-    receive,
     start,
     env: {
       GATEWAY_ADMIN_SECRET: admin,
-      GATEWAY_BRIDGE_SECRET: bridge,
       DISCORD_BOT_TOKEN: 'bot-token',
       DISCORD_APPLICATION_ID: 'app',
       DISCORD_GUILD_ID: 'guild',
       DISCORD_CHANNEL_IDS: 'channel',
       PUBLIC_BASE_URL: 'https://example.com',
-      INGRESS: namespace({ receive }),
       DISCORD_GATEWAY: namespace(gateway),
     } as unknown as Env,
   };
@@ -41,7 +42,9 @@ describe('worker routes', () => {
     const onSessionEvent = vi
       .fn<(id: string, deleted: boolean) => Promise<boolean>>()
       .mockResolvedValue(true);
-    const getByName = vi.fn(() => ({ onSessionEvent }));
+    const getByName = vi.fn<
+      (name: string) => { onSessionEvent: typeof onSessionEvent }
+    >(() => ({ onSessionEvent }));
     Object.assign(env, {
       ANTHROPIC_API_KEY: 'test-key',
       ANTHROPIC_WEBHOOK_SIGNING_KEY: `whsec_${rawKey.toString('base64')}`,
@@ -84,29 +87,16 @@ describe('worker routes', () => {
     ).toBe(404);
   });
 
-  it('requires independent secrets before forwarding or starting the gateway', async () => {
-    const { env, receive, start } = makeEnv();
-    const body = JSON.stringify({ type: 'GATEWAY_MESSAGE_CREATE', data: {} });
-    const request = (secret: string) => ({
-      method: 'POST',
-      headers: {
-        'x-discord-gateway-token': secret,
-        'content-length': String(body.length),
-      },
-      body,
-    });
+  it('protects gateway controls and exposes no gateway injection endpoint', async () => {
+    const { env, start } = makeEnv();
     expect(
-      (await app.request('/internal/gateway', request('wrong'), env)).status,
-    ).toBe(401);
-    expect(
-      (await app.request('/internal/gateway', request(bridge), env)).status,
-    ).toBe(204);
-    expect(receive).toHaveBeenCalledOnce();
+      (await app.request('/internal/gateway', { method: 'POST' }, env)).status,
+    ).toBe(404);
     expect(
       (
         await app.request(
           '/admin/gateway/start',
-          { method: 'POST', headers: { authorization: `Bearer ${bridge}` } },
+          { method: 'POST', headers: { authorization: 'Bearer wrong' } },
           env,
         )
       ).status,
@@ -120,32 +110,11 @@ describe('worker routes', () => {
         )
       ).status,
     ).toBe(200);
-    expect(start).toHaveBeenCalledWith({
-      botToken: 'bot-token',
-      webhookSecret: bridge,
-      webhookUrl: 'https://example.com/internal/gateway',
-    });
-    env.GATEWAY_BRIDGE_SECRET = env.GATEWAY_ADMIN_SECRET;
+    expect(start).toHaveBeenCalledExactlyOnceWith();
+    env.GATEWAY_ADMIN_SECRET = env.DISCORD_BOT_TOKEN;
     expect(
-      (await app.request('/internal/gateway', request(admin), env)).status,
+      (await app.request('/admin/gateway/start', { method: 'POST' }, env))
+        .status,
     ).toBe(503);
-  });
-
-  it('rejects large bodies before calling ingress', async () => {
-    const { env, receive } = makeEnv();
-    const result = await app.request(
-      '/internal/gateway',
-      {
-        method: 'POST',
-        headers: {
-          'x-discord-gateway-token': bridge,
-          'content-length': '200000',
-        },
-        body: '{}',
-      },
-      env,
-    );
-    expect(result.status).toBe(413);
-    expect(receive).not.toHaveBeenCalled();
   });
 });
