@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
 export { Conversation } from './conversation';
+export { DiscordkitGateway } from './discordkit-gateway';
 export { DiscordGatewayDO } from './gateway/durable-object';
 export { IngressAgent } from './ingress';
 export { default } from './app';

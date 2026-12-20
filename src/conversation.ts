@@ -1,10 +1,6 @@
 import Anthropic, { NotFoundError } from '@anthropic-ai/sdk';
+import { ChannelType } from '@discordkit/client';
 import { DurableObject } from 'cloudflare:workers';
-import {
-  ChannelType,
-  Routes,
-  type RESTGetAPIChannelResult,
-} from 'discord-api-types/v10';
 import { createCmaClient } from './cma';
 import { createDiscordRest, describeDiscordRestError } from './discord-rest';
 import {
@@ -12,6 +8,7 @@ import {
   isDiscordWrite,
   runDiscordTool,
 } from './discord-tools';
+import { getDiscordChannel } from './discordkit-rest';
 import type { Env } from './env';
 import { shouldParticipate } from './participation';
 import { channelIds, type ChannelMessage } from './policy';
@@ -104,13 +101,14 @@ export class Conversation extends DurableObject<Env> {
     ) {
       return;
     }
-    const channel = (await this.rest.get(
-      Routes.channel(message.channelId),
-    )) as RESTGetAPIChannelResult;
+    const channel = await getDiscordChannel(
+      this.env.DISCORD_BOT_TOKEN,
+      message.channelId,
+    );
     if (
       channel.id !== message.channelId ||
-      channel.type !== ChannelType.GuildText ||
-      channel.guild_id !== message.guildId ||
+      channel.type !== ChannelType.GUILD_TEXT ||
+      channel.guildId !== message.guildId ||
       channel.nsfw === true
     ) {
       return;

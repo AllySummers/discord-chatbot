@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createMessage, discord } from '@discordkit/client';
 import { GatewayConnection } from '@discordkit/gateway';
+import { discordkit, getDiscordChannel } from '../src/discordkit-rest';
 
 class Socket {
   static instances: Socket[] = [];
@@ -91,4 +92,22 @@ it('sends a message body with suppressed mentions and nonce fields', async () =>
     enforce_nonce: true,
   });
   expect(request.headers).toHaveProperty('Authorization', 'Bot test');
+});
+
+it('keeps the shared REST session bound to its first bot token', async () => {
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () =>
+      Response.json({ id: '123456789012345678', guild_id: '1', type: 0 }),
+    );
+  vi.stubGlobal('fetch', fetchMock);
+  await getDiscordChannel('first', '123456789012345678');
+  expect(() => discordkit('second')).toThrow('different Discord token');
+  await getDiscordChannel('first', '123456789012345678');
+  expect(
+    fetchMock.mock.calls.map(
+      ([, request]) =>
+        (request?.headers as Record<string, string> | undefined)?.Authorization,
+    ),
+  ).toEqual(['Bot first', 'Bot first']);
 });
