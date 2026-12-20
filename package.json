@@ -6,6 +6,8 @@
   "dependencies": {
     "@anthropic-ai/sdk": "1.23.0",
     "@discordjs/rest": "2.6.3",
+    "@discordkit/client": "4.6.0",
+    "@discordkit/gateway": "1.0.4",
     "discord-api-types": "0.38.64",
     "hono": "5.0.3",
     "zod": "4.6.6"

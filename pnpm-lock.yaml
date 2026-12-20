@@ -191,6 +191,12 @@ importers:
       '@discordjs/rest':
         specifier: 2.6.3
         version: 2.6.3
+      '@discordkit/client':
+        specifier: 4.6.0
+        version: 4.6.0(valibot@1.6.0(typescript@7.1.2))
+      '@discordkit/gateway':
+        specifier: 1.0.4
+        version: 1.0.4(valibot@1.6.0(typescript@7.1.2))
       discord-api-types:
         specifier: 0.38.64
         version: 0.38.64
@@ -318,6 +324,21 @@ packages:
   '@discordjs/util@1.2.0':
     resolution: {integrity: sha512-3LKP7F2+atl9vJFhaBjn4nOaSWahZ/yWjOvA4e5pnXkt2qyXRCHLxoBQy81GFtLGCq7K9lPm9R517M1U+/90Qg==}
     engines: {node: '>=18'}
+
+  '@discordkit/client@4.6.0':
+    resolution: {integrity: sha512-vodip1bQuAwYRKuS6VmEo9n1CcDnlrzfojqiuZBpm+UG+LQezO4alr8Tw+S4eWu/GRvQkVJ83AFnnHoyGW4uxA==}
+    peerDependencies:
+      valibot: '>= 1.4.0'
+
+  '@discordkit/core@4.3.0':
+    resolution: {integrity: sha512-OhFCe8mudaqaUdKHzS9e7AE0KRVGwDkd7/e9daozZBckv4rD8gD+ebxsqt2QgkzTNxOq4uQXs4frOxZTxIEqVg==}
+    peerDependencies:
+      valibot: '>= 1.4.0'
+
+  '@discordkit/gateway@1.0.4':
+    resolution: {integrity: sha512-vIU8nARgwz/bkcROwDl2n+Q8arMfIwiW5QDX3vYoFUQ7AERVZS29h2eD4yHcI2PKmfNhESXh7WGwiFSYMBadhw==}
+    peerDependencies:
+      valibot: '>= 1.4.0'
 
   '@emnapi/runtime@1.11.3':
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
@@ -1325,6 +1346,14 @@ packages:
   unenv@2.0.0-rc.24:
     resolution: {integrity: sha512-i7qRCmY42zmCwnYlh9H2SvLEypEFGye5iRmEMKjcGi7zk9UquigRjFtTLz0TYqr0ZGLZhaMHl/foy1bZR+Cwlw==}
 
+  valibot@1.6.0:
+    resolution: {integrity: sha512-r8Cpu38zehdfONp8KbtWDDAFR3S3sklmSm0hAn61yC5WUKJvMr4LTds+c3kQqkjw4bKliHlo29doqZk0mbiTXQ==}
+    peerDependencies:
+      typescript: '>=5'
+    peerDependenciesMeta:
+      typescript:
+        optional: true
+
   vite@8.4.4:
     resolution: {integrity: sha512-UTXAyqEBRcwJNo562rfFirbxBDHRJg7RbYGBdSDsBp+UyZQqc3aOX39Mi0ga4gPT8T0/9w8lMTaDC/RTaJO+RQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -1533,6 +1562,21 @@ snapshots:
   '@discordjs/util@1.2.0':
     dependencies:
       discord-api-types: 0.38.64
+
+  '@discordkit/client@4.6.0(valibot@1.6.0(typescript@7.1.2))':
+    dependencies:
+      '@discordkit/core': 4.3.0(valibot@1.6.0(typescript@7.1.2))
+      valibot: 1.6.0(typescript@7.1.2)
+
+  '@discordkit/core@4.3.0(valibot@1.6.0(typescript@7.1.2))':
+    dependencies:
+      valibot: 1.6.0(typescript@7.1.2)
+
+  '@discordkit/gateway@1.0.4(valibot@1.6.0(typescript@7.1.2))':
+    dependencies:
+      '@discordkit/client': 4.6.0(valibot@1.6.0(typescript@7.1.2))
+      '@discordkit/core': 4.3.0(valibot@1.6.0(typescript@7.1.2))
+      valibot: 1.6.0(typescript@7.1.2)
 
   '@emnapi/runtime@1.11.3':
     dependencies:
@@ -2246,6 +2290,10 @@ snapshots:
   unenv@2.0.0-rc.24:
     dependencies:
       pathe: 2.0.3
+
+  valibot@1.6.0(typescript@7.1.2):
+    optionalDependencies:
+      typescript: 7.1.2
 
   vite@8.4.4(@types/node@26.6.12):
     dependencies:
