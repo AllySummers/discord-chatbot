@@ -9,15 +9,14 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn<() => Promise<{ id: string }>>(),
   send: vi.fn<(session: string, input: unknown) => Promise<unknown>>(),
   list: vi.fn<() => AsyncIterable<unknown>>(),
-  classify: vi.fn<(request: unknown) => Promise<unknown>>(),
   runTool: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+  typing: vi.fn<(request: { channel: string }) => Promise<void>>(),
 }));
 
 // oxlint-disable-next-line vitest/prefer-import-in-mock -- Only use the SDK surface exercised by the worker.
 vi.mock('@anthropic-ai/sdk', () => ({
   NotFoundError: class extends Error {},
   default: class {
-    public messages = { create: mocks.classify };
     public beta = {
       sessions: {
         create: mocks.create,
@@ -30,6 +29,16 @@ vi.mock('@anthropic-ai/sdk', () => ({
 vi.mock(import('../src/discord-tools'), async (importOriginal) => {
   const original = await importOriginal();
   return { ...original, runDiscordTool: mocks.runTool };
+});
+
+vi.mock(import('../src/discordkit-rest'), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    Discord: class extends original.Discord {
+      public override readonly typing = mocks.typing;
+    },
+  };
 });
 
 const channel = '100000000000000001';
@@ -65,7 +74,7 @@ const setup = (
     DISCORD_CHANNEL_IDS: channel,
     DISCORD_AMBIENT_CHANNEL_IDS: channel,
     ANTHROPIC_API_KEY: 'key',
-    ANTHROPIC_CLASSIFIER_MODEL: 'test-haiku',
+    ANTHROPIC_WEBHOOK_SIGNING_KEY: 'signed',
     CMA_AGENT_ID: 'agent',
     CMA_ENVIRONMENT_ID: 'env',
     CMA_MEMORY_STORE_ID: 'shared-store',
@@ -77,6 +86,9 @@ const setup = (
   let alarmFails = false;
   const ctx = {
     blockConcurrencyWhile: (callback: () => Promise<void>) => callback(),
+    waitUntil: () => {
+      /* Test promises settle in the same turn. */
+    },
     storage: {
       sql,
       getAlarm: async () => alarm,
@@ -100,6 +112,7 @@ const setup = (
     conversation,
     runTool,
     tick,
+    alarmAt: () => alarm,
     failNextAlarm: () => {
       alarmFails = true;
     },
@@ -116,11 +129,6 @@ const ended = {
   type: 'session.status_idle',
   stop_reason: { type: 'end_turn' },
 };
-const decision = (text: string) => ({
-  content: [{ type: 'text', text }],
-  stop_reason: 'end_turn',
-  usage: { input_tokens: 60, output_tokens: 10 },
-});
 const pause = (ids: string[]) => ({
   id: 'pause',
   type: 'session.status_idle',
@@ -135,9 +143,10 @@ const tool = (id: string, name = 'discord_add_reaction') => ({
 
 describe('Discord conversation queue', () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
     vi.setSystemTime(now);
     mocks.create.mockResolvedValue({ id: 'session' });
+    mocks.typing.mockResolvedValue(undefined);
     mocks.send.mockResolvedValue({
       data: [{ id: 'input', type: 'user.message' }],
     });
@@ -170,17 +179,40 @@ describe('Discord conversation queue', () => {
         Response.json({ id: channel, guild_id: guild, type: 11 }),
       )
       .mockResolvedValueOnce(
-        Response.json({ id: channel, guild_id: guild, type: 0 }),
+        Response.json({
+          id: channel,
+          guild_id: guild,
+          type: 0,
+          permission_overwrites: [
+            { id: guild, type: 0, allow: '0', deny: '1024' },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json([{ id: guild, permissions: '66560' }]),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: channel,
+          guild_id: guild,
+          type: 0,
+          permission_overwrites: [],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json([{ id: guild, permissions: '66560' }]),
       );
     vi.stubGlobal('fetch', fetchMock);
     await conversation.receiveGatewayMessage(incoming('thread'));
+    expect(db.prepare('SELECT id FROM jobs').all()).toEqual([]);
+    await conversation.receiveGatewayMessage(incoming('private'));
     expect(db.prepare('SELECT id FROM jobs').all()).toEqual([]);
     await conversation.receiveGatewayMessage(incoming('valid'));
     expect(db.prepare('SELECT id FROM jobs').all()).toEqual([{ id: 'valid' }]);
     db.close();
   });
 
-  it('bypasses classification for direct requests, keeps the session, and discards final text', async () => {
+  it('keeps the session for direct requests and discards final text', async () => {
     const { db, conversation, tick, runTool } = setup();
     mocks.list.mockImplementation(
       events(ended, {
@@ -192,10 +224,9 @@ describe('Discord conversation queue', () => {
     await conversation.accept(incoming('first'));
     await conversation.accept(incoming('second'));
     await tick();
+    await conversation.onSessionEvent('session', false);
     await tick();
-    await tick();
-    await tick();
-    expect(mocks.classify).not.toHaveBeenCalled();
+    await conversation.onSessionEvent('session', false);
     expect(mocks.create).toHaveBeenCalledOnce();
     expect(mocks.send).toHaveBeenCalledTimes(2);
     expect(runTool).not.toHaveBeenCalled();
@@ -203,11 +234,29 @@ describe('Discord conversation queue', () => {
     db.close();
   });
 
+  it('uses webhooks instead of periodic polling and shows typing for direct turns', async () => {
+    const { conversation, db, tick, alarmAt } = setup();
+    await conversation.accept(incoming('typing'));
+    await tick();
+    await Promise.resolve();
+    expect(mocks.typing).toHaveBeenCalledExactlyOnceWith({ channel });
+    expect(alarmAt()).toBe(now + 15 * 60_000);
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(mocks.typing).toHaveBeenCalledTimes(2);
+    await tick(30_000);
+    expect(mocks.list).not.toHaveBeenCalled();
+    await conversation.onSessionEvent('session', false);
+    expect(mocks.list).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(mocks.typing).toHaveBeenCalledTimes(2);
+    db.close();
+  });
+
   it('reuses a persisted session after the channel object restarts', async () => {
     const first = setup();
     await first.conversation.accept(incoming('before'));
     await first.tick();
-    await first.tick();
+    await first.conversation.onSessionEvent('session', false);
     const restarted = setup({}, first.db);
     await restarted.conversation.accept(incoming('after'));
     await restarted.tick();
@@ -241,67 +290,40 @@ describe('Discord conversation queue', () => {
     second.db.close();
   });
 
-  it('coalesces eligible ambient messages and sends bounded context only on a positive decision', async () => {
-    const { conversation, tick, db } = setup();
-    mocks.classify.mockResolvedValue(decision('{"participate":true}'));
+  it('coalesces opted-in ambient messages and lets the agent decide whether to act', async () => {
+    const { conversation, tick, db, runTool } = setup();
     await conversation.accept(incoming('first', false));
     await conversation.accept({
       ...incoming('burst', false),
       text: 'A follow-up in the same burst',
     });
     await tick();
-    expect(mocks.classify).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
     await tick(2000);
-    expect(mocks.classify).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        model: 'test-haiku',
-        messages: [
-          {
-            role: 'user',
-            content: expect.stringContaining('A follow-up in the same burst'),
-          },
-        ],
-      }),
-    );
     expect(mocks.send).toHaveBeenCalledOnce();
+    expect(JSON.stringify(mocks.send.mock.calls)).toContain(
+      'A follow-up in the same burst',
+    );
+    await conversation.onSessionEvent('session', false);
+    expect(runTool).not.toHaveBeenCalled();
     db.close();
   });
 
-  it.each([
-    '{"participate":false}',
-    '{"participate":"yes"}',
-    '{"participate":true,"reply":"hi"}',
-    'broken',
-  ])('does not start CMA for classifier output %s', async (output) => {
-    const { conversation, db, tick } = setup();
-    mocks.classify.mockResolvedValue(decision(output));
-    await conversation.accept(incoming('ambient', false));
+  it('does not start the agent for ambient messages outside the opt-in channels', async () => {
+    const { conversation, db, tick } = setup({
+      DISCORD_AMBIENT_CHANNEL_IDS: '',
+    });
+    await conversation.accept(incoming('off', false));
     await tick(2000);
     expect(mocks.create).not.toHaveBeenCalled();
-    expect(db.prepare('SELECT * FROM jobs').all()).toEqual([]);
     db.close();
-  });
-
-  it('fails closed on classifier API errors and leaves other channels opt-in', async () => {
-    const off = setup({ DISCORD_AMBIENT_CHANNEL_IDS: '' });
-    const enabled = setup();
-    mocks.classify.mockRejectedValue(new Error('private detail'));
-    await off.conversation.accept(incoming('off', false));
-    await off.tick(2000);
-    expect(mocks.classify).not.toHaveBeenCalled();
-    await enabled.conversation.accept(incoming('on', false));
-    await enabled.tick(2000);
-    expect(mocks.classify).toHaveBeenCalledOnce();
-    expect(mocks.create).not.toHaveBeenCalled();
-    off.db.close();
-    enabled.db.close();
   });
 
   it('deduplicates completed messages and rate limits direct requests before CMA', async () => {
     const { conversation, db, tick } = setup();
     await conversation.accept(incoming('first'));
     await tick();
-    await tick();
+    await conversation.onSessionEvent('session', false);
     await conversation.accept(incoming('first'));
     for (const id of ['2', '3', '4', '5', '6', '7']) {
       // oxlint-disable-next-line eslint/no-await-in-loop
@@ -331,7 +353,6 @@ describe('Discord conversation queue', () => {
     );
     await conversation.onSessionEvent('session', false);
     expect(runTool).toHaveBeenCalledExactlyOnceWith(
-      expect.anything(),
       expect.objectContaining({
         currentChannel: channel,
         triggeringMessage: 'trigger',
@@ -358,10 +379,10 @@ describe('Discord conversation queue', () => {
       'interrupted',
       now,
     );
-    await tick();
+    await conversation.onSessionEvent('session', false);
     expect(
       runTool.mock.calls.map(
-        ([, context]) => (context as { callId: string }).callId,
+        ([context]) => (context as { callId: string }).callId,
       ),
     ).toEqual(['second', 'third']);
     expect(mocks.send.mock.calls.slice(1).map(([, input]) => input)).toEqual([

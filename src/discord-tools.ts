@@ -1,21 +1,18 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import {
-  ChannelType,
   createMessage,
   createReaction,
   deleteMessage,
   deleteOwnReaction,
   editMessage,
-  getChannel,
   getChannelMessage,
   getChannelMessages,
   getChannelPins,
-  getGuildRoles,
   type Message,
 } from '@discordkit/client';
-import { OverwriteType, PermissionFlagsBits } from 'discord-api-types/v10';
 import * as z from 'zod';
-import { discordkit } from './discordkit-rest.ts';
+// oxlint-disable-next-line import/extensions -- native Node runs provisioning directly
+import { DiscordToolError, type Discord } from './discordkit-rest.ts';
 
 const snowflake = /^\d{17,20}$/;
 const discordLink =
@@ -154,21 +151,9 @@ export const discordTools = tools.map(
   },
 );
 
-const publicReadPermissions = [
-  PermissionFlagsBits.ViewChannel,
-  PermissionFlagsBits.ReadMessageHistory,
-];
-
-const hasPermission = (permissions: string, bit: bigint) =>
-  (BigInt(permissions) / bit) % 2n === 1n;
-
-export class DiscordToolError extends Error {
-  public override name = 'DiscordToolError';
-}
-
 export const runDiscordTool = async (
-  token: string,
   context: {
+    discord: Discord;
     guildId: string;
     currentChannel: string;
     triggeringMessage: string;
@@ -195,7 +180,6 @@ export const runDiscordTool = async (
     throw new DiscordToolError(z.prettifyError(parsed.error));
   }
   const args = parsed.data;
-  discordkit(token);
   if ('emoji' in args) {
     const target = args.target_message ?? triggeringMessage;
     const request = {
@@ -282,43 +266,7 @@ export const runDiscordTool = async (
     }
     messageId = messageFromLink ?? args.message;
   }
-  const metadata = await getChannel({ channel: channelId });
-  if (
-    metadata.id !== channelId ||
-    metadata.type !== ChannelType.GUILD_TEXT ||
-    metadata.guildId !== guildId ||
-    metadata.nsfw === true
-  ) {
-    throw new DiscordToolError(
-      'Only public text channels in this server are supported.',
-    );
-  }
-  const overwrites = metadata.permissionOverwrites;
-  if (!Array.isArray(overwrites)) {
-    throw new DiscordToolError('Discord did not return channel permissions.');
-  }
-  const roles = await getGuildRoles({ guild: guildId });
-  const everyone = roles.find((role) => role.id === guildId);
-  const overwrite = overwrites.find(
-    (entry) => entry.id === guildId && entry.type === OverwriteType.Role,
-  );
-  const isPublic =
-    everyone &&
-    publicReadPermissions.every((bit) => {
-      const granted =
-        (hasPermission(everyone.permissions, bit) &&
-          !hasPermission(overwrite?.deny ?? '0', bit)) ||
-        hasPermission(overwrite?.allow ?? '0', bit);
-      const deniedForSomeMembers = overwrites.some(
-        (entry) => entry !== overwrite && hasPermission(entry.deny, bit),
-      );
-      return granted && !deniedForSomeMembers;
-    });
-  if (!isPublic) {
-    throw new DiscordToolError(
-      'This channel is not readable by everyone in the server.',
-    );
-  }
+  const metadata = await context.discord.publicChannel(guildId, channelId);
   const url = `https://discord.com/channels/${guildId}/${channelId}`;
   const summarize = (message: Message) => ({
     id: message.id,

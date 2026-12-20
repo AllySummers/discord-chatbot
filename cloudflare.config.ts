@@ -46,9 +46,6 @@ export default defineConfig({
       DISCORD_AMBIENT_CHANNEL_IDS: bindings.text(
         process.env.DISCORD_AMBIENT_CHANNEL_IDS ?? '',
       ),
-      ANTHROPIC_CLASSIFIER_MODEL: bindings.text(
-        process.env.ANTHROPIC_CLASSIFIER_MODEL ?? '',
-      ),
       CMA_AGENT_REVISION: bindings.text(process.env.CMA_AGENT_REVISION ?? ''),
       PUBLIC_BASE_URL: bindings.text(process.env.PUBLIC_BASE_URL ?? ''),
     },

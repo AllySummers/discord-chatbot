@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DiscordAPIError } from '@discordkit/client';
 import { runDiscordTool } from '../src/discord-tools';
+import { Discord } from '../src/discordkit-rest';
 
 const guild = '100000000000000001';
 const origin = '100000000000000002';
@@ -25,8 +26,8 @@ const entry = {
 };
 const run = (name: string, args: object) =>
   runDiscordTool(
-    'token',
     {
+      discord: new Discord('token'),
       guildId: guild,
       currentChannel: origin,
       triggeringMessage: trigger,

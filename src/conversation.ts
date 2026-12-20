@@ -1,16 +1,10 @@
 import Anthropic, { NotFoundError } from '@anthropic-ai/sdk';
-import { ChannelType } from '@discordkit/client';
 import { DurableObject } from 'cloudflare:workers';
 import { createCmaClient } from './cma';
 import { describeDiscordRestError } from './discord-rest';
-import {
-  DiscordToolError,
-  isDiscordWrite,
-  runDiscordTool,
-} from './discord-tools';
-import { getDiscordChannel } from './discordkit-rest';
+import { isDiscordWrite, runDiscordTool } from './discord-tools';
+import { Discord, DiscordToolError } from './discordkit-rest';
 import type { Env } from './env';
-import { shouldParticipate } from './participation';
 import { channelIds, type ChannelMessage } from './policy';
 
 interface Job {
@@ -24,7 +18,6 @@ interface Job {
   started_at: number;
 }
 
-const POLL_MS = 5000;
 const MAX_RUN_MS = 15 * 60 * 1000;
 const MAX_TOOL_CALLS = 10;
 const MAX_WRITES = 3;
@@ -39,7 +32,9 @@ const BATCH_DELAY = 2000;
  * work.
  */
 export class Conversation extends DurableObject<Env> {
+  private readonly discord = new Discord(this.env.DISCORD_BOT_TOKEN);
   private busy = false;
+  private typingTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -100,17 +95,13 @@ export class Conversation extends DurableObject<Env> {
     ) {
       return;
     }
-    const channel = await getDiscordChannel(
-      this.env.DISCORD_BOT_TOKEN,
-      message.channelId,
-    );
-    if (
-      channel.id !== message.channelId ||
-      channel.type !== ChannelType.GUILD_TEXT ||
-      channel.guildId !== message.guildId ||
-      channel.nsfw === true
-    ) {
-      return;
+    try {
+      await this.discord.publicChannel(message.guildId, message.channelId);
+    } catch (error) {
+      if (error instanceof DiscordToolError) {
+        return;
+      }
+      throw error;
     }
     await this.accept(message);
   }
@@ -296,11 +287,25 @@ export class Conversation extends DurableObject<Env> {
     const now = Date.now();
     const when =
       job.phase === 'waiting'
-        ? Math.min(now + POLL_MS, job.started_at + MAX_RUN_MS)
+        ? job.started_at + MAX_RUN_MS
         : job.phase === 'ambient'
           ? Math.max(now, job.started_at + BATCH_DELAY)
           : now + 1000;
     await this.ctx.storage.setAlarm(when);
+  }
+
+  private startTyping(channel: string): void {
+    if (this.typingTimer !== undefined) {
+      return;
+    }
+    const indicate = () => {
+      const request = this.discord
+        .typing({ channel })
+        .catch(() => console.warn('discord: typing indicator failed'));
+      this.ctx.waitUntil(request);
+    };
+    indicate();
+    this.typingTimer = setInterval(indicate, 8000);
   }
 
   private processNext = async (): Promise<void> => {
@@ -370,25 +375,23 @@ export class Conversation extends DurableObject<Env> {
       while (recent.length && JSON.stringify(context).length > 16_000) {
         recent.shift();
       }
-      if (ambient) {
-        // An interrupted classifier attempt is dropped rather than billed twice.
-        sql.exec("UPDATE jobs SET phase = 'classifying' WHERE id = ?", job.id);
-        const eligible =
-          channelIds(this.env.DISCORD_AMBIENT_CHANNEL_IDS).includes(
-            incoming.channelId,
-          ) &&
-          (!last || Date.now() - last >= 2 * AMBIENT_COOLDOWN);
-        if (
-          !eligible ||
-          !(await shouldParticipate(
-            this.env.ANTHROPIC_API_KEY,
-            this.env.ANTHROPIC_CLASSIFIER_MODEL ?? '',
-            context,
-          ))
-        ) {
-          this.finish(job.id);
-          return;
-        }
+      if (
+        ambient &&
+        (!channelIds(this.env.DISCORD_AMBIENT_CHANNEL_IDS).includes(
+          incoming.channelId,
+        ) ||
+          (last && Date.now() - last < 2 * AMBIENT_COOLDOWN))
+      ) {
+        this.finish(job.id);
+        return;
+      }
+      if (!this.env.ANTHROPIC_WEBHOOK_SIGNING_KEY) {
+        console.error('cma: webhook signing key is not configured');
+        this.finish(job.id);
+        return;
+      }
+      if (incoming.explicit) {
+        this.startTyping(incoming.channelId);
       }
       const client = new Anthropic({
         apiKey: this.env.ANTHROPIC_API_KEY,
@@ -458,27 +461,18 @@ export class Conversation extends DurableObject<Env> {
       this.finish(job.id);
       return;
     }
-    const expired = Date.now() >= job.started_at + MAX_RUN_MS;
-    if (
-      expired ||
-      !this.env.ANTHROPIC_WEBHOOK_SIGNING_KEY ||
-      Date.now() - job.started_at >= 30_000
-    ) {
-      try {
-        if (await this.checkTurn(job, sessionId)) {
-          return;
-        }
-      } catch (error) {
-        if (!expired) {
-          throw error;
-        }
-        console.error('cma: final turn check failed');
+    if (Date.now() < job.started_at + MAX_RUN_MS) {
+      return;
+    }
+    try {
+      if (await this.checkTurn(job, sessionId)) {
+        return;
       }
+    } catch {
+      console.error('cma: final turn check failed');
     }
-    if (expired) {
-      sql.exec('DELETE FROM conversation');
-      this.finish(job.id);
-    }
+    sql.exec('DELETE FROM conversation');
+    this.finish(job.id);
   };
 
   private async checkTurn(job: Job, sessionId: string): Promise<boolean> {
@@ -599,8 +593,8 @@ export class Conversation extends DurableObject<Env> {
                 }
                 // oxlint-disable-next-line eslint/no-await-in-loop -- tool calls must remain ordered
                 const value = await runDiscordTool(
-                  this.env.DISCORD_BOT_TOKEN,
                   {
+                    discord: this.discord,
                     guildId: this.env.DISCORD_GUILD_ID,
                     botId: this.env.DISCORD_APPLICATION_ID,
                     currentChannel: job.channel_id,
@@ -679,6 +673,10 @@ export class Conversation extends DurableObject<Env> {
   }
 
   private finish(jobId: string): void {
+    if (this.typingTimer !== undefined) {
+      clearInterval(this.typingTimer);
+      this.typingTimer = undefined;
+    }
     this.ctx.storage.sql.exec('DELETE FROM jobs WHERE id = ?', jobId);
   }
 }

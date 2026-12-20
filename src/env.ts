@@ -15,7 +15,6 @@ export interface Env {
   DISCORD_GUILD_ID: string;
   DISCORD_CHANNEL_IDS: string;
   DISCORD_AMBIENT_CHANNEL_IDS?: string;
-  ANTHROPIC_CLASSIFIER_MODEL?: string;
   CMA_AGENT_REVISION?: string;
   PUBLIC_BASE_URL: string;
 }
