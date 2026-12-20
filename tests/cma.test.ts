@@ -3,8 +3,10 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { createCmaClient } from '../src/cma';
 
 const setup = () => {
-  const create = vi.fn(async () => ({ id: 'session' }));
-  const send = vi.fn(async () => ({}));
+  const create = vi.fn<() => Promise<{ id: string }>>(async () => ({
+    id: 'session',
+  }));
+  const send = vi.fn<() => Promise<object>>(async () => ({}));
   const client = {
     beta: { sessions: { create, events: { send } } },
   } as unknown as Anthropic;
@@ -66,7 +68,7 @@ describe('managed-agent API boundary', () => {
         memoryStoreId: 'shared-store',
         maxCostCents: 0,
       }),
-    ).toThrow();
+    ).toThrow('Invalid managed-agent configuration');
     expect(() =>
       createCmaClient({} as Anthropic, {
         agentId: 'agent',
@@ -74,9 +76,13 @@ describe('managed-agent API boundary', () => {
         memoryStoreId: '',
         maxCostCents: 25,
       }),
-    ).toThrow();
-    await expect(cma.sendMessage('session', '', 'hello')).rejects.toThrow();
-    await expect(cma.sendMessage('', 'user', 'hello')).rejects.toThrow();
+    ).toThrow('Invalid managed-agent configuration');
+    await expect(cma.sendMessage('session', '', 'hello')).rejects.toThrow(
+      'Invalid message input',
+    );
+    await expect(cma.sendMessage('', 'user', 'hello')).rejects.toThrow(
+      'Missing managed-agent session',
+    );
     expect(create).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });

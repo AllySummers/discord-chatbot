@@ -19,18 +19,18 @@ const agent = {
 };
 const setup = () => {
   const environments = {
-    create: vi.fn(async () => environment),
-    retrieve: vi.fn(async () => environment),
-    update: vi.fn(),
+    create: vi.fn<() => Promise<typeof environment>>(async () => environment),
+    retrieve: vi.fn<() => Promise<typeof environment>>(async () => environment),
+    update: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   };
   const agents = {
-    create: vi.fn(async () => agent),
-    retrieve: vi.fn(async () => agent),
-    update: vi.fn(),
+    create: vi.fn<() => Promise<typeof agent>>(async () => agent),
+    retrieve: vi.fn<() => Promise<typeof agent>>(async () => agent),
+    update: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   };
   const memoryStores = {
-    create: vi.fn(async () => memoryStore),
-    retrieve: vi.fn(async () => memoryStore),
+    create: vi.fn<() => Promise<typeof memoryStore>>(async () => memoryStore),
+    retrieve: vi.fn<() => Promise<typeof memoryStore>>(async () => memoryStore),
   };
   return {
     environments,
@@ -45,7 +45,7 @@ const setup = () => {
 describe('managed agent provisioning', () => {
   it('creates internet-enabled resources once and reuses their saved IDs', async () => {
     const { client, environments, agents, memoryStores } = setup();
-    const save = vi.fn();
+    const save = vi.fn<(key: string, value: string) => void>();
     await expect(provision(client, options, save)).resolves.toEqual({
       agentId: 'agent',
       environmentId: 'env',
