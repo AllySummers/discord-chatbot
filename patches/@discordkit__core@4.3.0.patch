@@ -1,8 +1,15 @@
 diff --git a/dist/requests/DiscordSession.mjs b/dist/requests/DiscordSession.mjs
-index 6a0e151ed1bf58be653f48abdb478b113ecec5c628a539bd1661c4191e707691..2a10bfeccb3a0fa33a92b6469f2498fd5b2bdcb75bd7aab1fda68a72cbf09847 100644
+index 6a0e151ed1bf58be653f48abdb478b113ecec5c628a539bd1661c4191e707691..8f5e1eafb7fd1b9db58e79a465a297c7f88fe574cc9fd5ba71afe5f29b3e95e8 100644
 --- a/dist/requests/DiscordSession.mjs
 +++ b/dist/requests/DiscordSession.mjs
-@@ -238,6 +238,8 @@ var DiscordSession = class {
+@@ -232,12 +232,14 @@ var DiscordSession = class {
+ 	* Execute a single request and handle rate limit headers
+ 	*/
+ 	#executeRequest = async (request, retryCount = 0) => {
+-		const headers = {};
++		const headers = { "User-Agent": "DiscordBot (https://github.com/AllySummers/discord-chatbot, 0.0.0)" };
+ 		if (!request.options?.anonymous) headers.Authorization = request.token ?? this.getSession();
+ 		if (request.options?.reason) headers[`X-Audit-Log-Reason`] = encodeURIComponent(request.options.reason);
  		if (request.body && !(request.body instanceof FormData)) headers[`Content-Type`] = `application/json`;
  		const response = await fetch(request.resource.toString(), {
  			method: request.method,

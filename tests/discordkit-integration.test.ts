@@ -92,6 +92,10 @@ it('sends a message body with suppressed mentions and nonce fields', async () =>
     enforce_nonce: true,
   });
   expect(request.headers).toHaveProperty('Authorization', 'Bot test');
+  expect(request.headers).toHaveProperty(
+    'User-Agent',
+    expect.stringMatching(/^DiscordBot/),
+  );
 });
 
 it('keeps the shared REST session bound to its first bot token', async () => {

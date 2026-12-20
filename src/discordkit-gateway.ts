@@ -70,7 +70,11 @@ export class DiscordkitGateway extends DurableObject<Env> {
     this.starting = true;
     try {
       const response = await fetch('https://discord.com/api/v10/gateway/bot', {
-        headers: { Authorization: `Bot ${this.env.DISCORD_BOT_TOKEN}` },
+        headers: {
+          Authorization: `Bot ${this.env.DISCORD_BOT_TOKEN}`,
+          'User-Agent':
+            'DiscordBot (https://github.com/AllySummers/discord-chatbot, 0.0.0)',
+        },
         redirect: 'manual',
         signal: AbortSignal.timeout(5000),
       });
