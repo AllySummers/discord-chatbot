@@ -464,25 +464,40 @@ const findTool = (name: string) =>
 
 export const isDiscordWrite = (name: string) => findTool(name)?.write === true;
 
-export const discordTools = Object.entries(tools).map(
-  ([
-    name,
-    { description, schema },
-  ]): Anthropic.Beta.Agents.BetaManagedAgentsCustomToolParams => {
-    const inputSchema = z.toJSONSchema(schema, {
-      io: 'input',
-      target: 'draft-07',
-    });
-    delete inputSchema.$schema;
-    return {
+export const discordTools: Anthropic.Beta.Agents.BetaManagedAgentsCustomToolParams[] =
+  [
+    ...Object.entries(tools).map(
+      ([
+        name,
+        { description, schema },
+      ]): Anthropic.Beta.Agents.BetaManagedAgentsCustomToolParams => {
+        const inputSchema = z.toJSONSchema(schema, {
+          io: 'input',
+          target: 'draft-07',
+        });
+        delete inputSchema.$schema;
+        return {
+          type: 'custom',
+          name,
+          description,
+          input_schema: inputSchema,
+          permission_policy: { type: 'always_allow' },
+        };
+      },
+    ),
+    {
       type: 'custom',
-      name,
-      description,
-      input_schema: inputSchema,
+      name: 'discord_start_typing',
+      description:
+        'Show a typing indicator in the current channel while preparing a message. Call once when you decide to write a reply. It stops when the turn ends.',
+      input_schema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
       permission_policy: { type: 'always_allow' },
-    };
-  },
-);
+    },
+  ];
 
 export const runDiscordTool = async (
   context: ToolContext,

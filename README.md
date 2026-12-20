@@ -32,7 +32,7 @@ Every visible action requires a Discord tool call. CMA can send a plain message 
 
 For webhook delivery, register `/webhooks/anthropic` on `https://duckpond.ay.ms` in the Claude Console workspace used by the bot. Subscribe to `session.status_idled`, `session.status_terminated`, `session.budget_reached`, and `session.deleted`. Save the signing secret as `ANTHROPIC_WEBHOOK_SIGNING_KEY` in the ignored `.env.deploy` file. Enable the endpoint after deploying the handler. Redeploying to the same URL does not require a new key.
 
-Signed Anthropic webhooks wake the queue when turns pause for tools or finish. The signing key is required before starting a turn. There is no periodic CMA polling; one alarm checks at the 15-minute deadline and clears a stuck turn if needed. Direct requests show a typing indicator while the agent is working. Tool and lifecycle logs omit chat content.
+Signed Anthropic webhooks wake the queue when turns pause for tools or finish. The signing key is required before starting a turn. Fallback checks run three and ten minutes after a turn starts. The agent can start a typing indicator for any turn, and alarms refresh it until the turn ends. An alarm checks at the 15-minute deadline and clears a stuck turn if needed. Tool and lifecycle logs omit chat content.
 
 The Worker exposes `GET /health` and authenticated `POST /admin/gateway/start`, `/stop` and `/status` controls. Gateway messages reach their channel objects through private RPC; there is no HTTP event injection endpoint. See the [Discord smoke-test checklist](docs/discord-smoke.md) for live verification.
 

@@ -188,10 +188,7 @@ export const provision = async (
 };
 
 const main = async () => {
-  if (
-    !process.env.ANTHROPIC_API_KEY ||
-    !process.env.ANTHROPIC_MODEL
-  ) {
+  if (!process.env.ANTHROPIC_API_KEY || !process.env.ANTHROPIC_MODEL) {
     throw new Error('Missing provisioning configuration');
   }
   const client = new Anthropic();

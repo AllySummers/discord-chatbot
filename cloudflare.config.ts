@@ -1,8 +1,8 @@
 import { bindings, defineConfig, exports } from 'cf/config';
 
-const workerName = 'discord-cma-poc';
+const workerName = 'duckpond';
 const publicOrigin = 'https://duckpond.ay.ms';
-const hostname = new URL(publicOrigin).hostname;
+const { hostname } = new URL(publicOrigin);
 
 export default defineConfig({
   worker: {

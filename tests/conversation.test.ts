@@ -219,21 +219,94 @@ describe('Discord conversation queue', () => {
     db.close();
   });
 
-  it('uses webhooks instead of periodic polling and shows typing for direct turns', async () => {
+  it('starts and refreshes typing when the agent requests it', async () => {
     const { conversation, db, tick, alarmAt } = setup();
     await conversation.accept(incoming('typing'));
     await tick();
-    await Promise.resolve();
-    expect(mocks.typing).toHaveBeenCalledExactlyOnceWith({ channel });
-    expect(alarmAt()).toBe(now + 15 * 60_000);
-    await vi.advanceTimersByTimeAsync(8000);
-    expect(mocks.typing).toHaveBeenCalledTimes(2);
-    await tick(30_000);
-    expect(mocks.list).not.toHaveBeenCalled();
+    expect(mocks.typing).not.toHaveBeenCalled();
+    mocks.list.mockImplementation(
+      events(pause(['typing-call']), {
+        ...tool('typing-call', 'discord_start_typing'),
+        input: {},
+      }),
+    );
     await conversation.onSessionEvent('session', false);
+    expect(mocks.typing).toHaveBeenCalledExactlyOnceWith({ channel });
+    expect(alarmAt()).toBe(now + 8000);
+    await tick(8000);
+    expect(mocks.typing).toHaveBeenCalledTimes(2);
     expect(mocks.list).toHaveBeenCalledOnce();
+    mocks.list.mockImplementation(events(ended));
+    await conversation.onSessionEvent('session', false);
+    expect(mocks.list).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(16_000);
     expect(mocks.typing).toHaveBeenCalledTimes(2);
+    db.close();
+  });
+
+  it('starts a new message promptly when an old deadline alarm remains', async () => {
+    const { conversation, tick, alarmAt } = setup();
+    await conversation.accept(incoming('first'));
+    await tick();
+    expect(alarmAt()).toBe(now + 3 * 60_000);
+    await conversation.onSessionEvent('session', false);
+    await conversation.accept(incoming('second'));
+    expect(alarmAt()).toBe(now + 1000);
+    await tick(1000);
+    expect(mocks.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes typing after a conversation object restarts', async () => {
+    const first = setup();
+    await first.conversation.accept(incoming('restart'));
+    await first.tick();
+    mocks.list.mockImplementation(
+      events(pause(['typing-call']), {
+        ...tool('typing-call', 'discord_start_typing'),
+        input: {},
+      }),
+    );
+    await first.conversation.onSessionEvent('session', false);
+    const restarted = setup({}, first.db);
+    await restarted.tick(8000);
+    expect(mocks.typing).toHaveBeenCalledTimes(2);
+    expect(mocks.list).toHaveBeenCalledOnce();
+    mocks.list.mockImplementation(events(ended));
+    await restarted.conversation.onSessionEvent('session', false);
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    first.db.close();
+  });
+
+  it('allows an ambient turn to start typing', async () => {
+    const { conversation, tick, alarmAt, db } = setup();
+    await conversation.accept(incoming('ambient-typing', false));
+    await tick(2000);
+    expect(mocks.typing).not.toHaveBeenCalled();
+    mocks.list.mockImplementation(
+      events(pause(['typing-call']), {
+        ...tool('typing-call', 'discord_start_typing'),
+        input: {},
+      }),
+    );
+    await conversation.onSessionEvent('session', false);
+    expect(mocks.typing).toHaveBeenCalledExactlyOnceWith({ channel });
+    expect(alarmAt()).toBe(now + 10_000);
+    db.close();
+  });
+
+  it('checks a waiting turn at three and ten minutes when webhooks do not arrive', async () => {
+    const { conversation, tick, alarmAt, db } = setup();
+    mocks.list.mockImplementation(events());
+    await conversation.accept(incoming('fallback'));
+    await tick();
+    expect(alarmAt()).toBe(now + 3 * 60_000);
+    await tick(3 * 60_000);
+    expect(mocks.list).toHaveBeenCalledOnce();
+    expect(alarmAt()).toBe(now + 10 * 60_000);
+    mocks.list.mockImplementation(events(ended));
+    await tick(7 * 60_000);
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(db.prepare('SELECT * FROM jobs').all()).toEqual([]);
     db.close();
   });
 

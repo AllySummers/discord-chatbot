@@ -16,9 +16,12 @@ interface Job {
   phase: string;
   event_id: string | null;
   started_at: number;
+  typing_active: number;
+  fallback_stage: number;
 }
 
 const MAX_RUN_MS = 15 * 60 * 1000;
+const FALLBACK_CHECKS = [3 * 60_000, 10 * 60_000] as const;
 const MAX_TOOL_CALLS = 10;
 const MAX_WRITES = 3;
 const EXPLICIT_WINDOW = 60_000;
@@ -31,7 +34,6 @@ const BATCH_DELAY = 2000;
 export class Conversation extends DurableObject<Env> {
   private readonly discord = new Discord(this.env.DISCORD_BOT_TOKEN);
   private busy = false;
-  private typingTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -82,6 +84,16 @@ export class Conversation extends DurableObject<Env> {
           'ALTER TABLE jobs RENAME COLUMN thread_id TO channel_id',
         );
       }
+      if (!jobColumns.some(({ name }) => name === 'typing_active')) {
+        ctx.storage.sql.exec(
+          'ALTER TABLE jobs ADD COLUMN typing_active INTEGER NOT NULL DEFAULT 0',
+        );
+      }
+      if (!jobColumns.some(({ name }) => name === 'fallback_stage')) {
+        ctx.storage.sql.exec(
+          'ALTER TABLE jobs ADD COLUMN fallback_stage INTEGER NOT NULL DEFAULT 0',
+        );
+      }
     });
   }
 
@@ -106,8 +118,10 @@ export class Conversation extends DurableObject<Env> {
       );
     // The alarm must survive before an accepted job is recorded, so a failed
     // RPC can be retried without leaving a deduplicated job asleep forever.
-    if (eligible && !(await this.ctx.storage.getAlarm())) {
-      await this.ctx.storage.setAlarm(now + (ambient ? BATCH_DELAY : 1000));
+    const scheduled = eligible ? await this.ctx.storage.getAlarm() : null;
+    const desired = now + (ambient ? BATCH_DELAY : 1000);
+    if (eligible && (scheduled === null || scheduled > desired)) {
+      await this.ctx.storage.setAlarm(desired);
     }
     sql.exec('DELETE FROM seen_messages WHERE seen_at < ?', now - 7 * DAY);
     if (
@@ -270,25 +284,22 @@ export class Conversation extends DurableObject<Env> {
     const now = Date.now();
     const when =
       job.phase === 'waiting'
-        ? job.started_at + MAX_RUN_MS
+        ? Math.min(
+            job.started_at + MAX_RUN_MS,
+            job.started_at +
+              (FALLBACK_CHECKS[job.fallback_stage] ?? MAX_RUN_MS),
+            job.typing_active ? now + 8000 : Infinity,
+          )
         : job.phase === 'ambient'
           ? Math.max(now, job.started_at + BATCH_DELAY)
           : now + 1000;
     await this.ctx.storage.setAlarm(when);
   }
 
-  private startTyping(channel: string): void {
-    if (this.typingTimer !== undefined) {
-      return;
-    }
-    const indicate = () => {
-      const request = this.discord
-        .typing({ channel })
-        .catch(() => console.warn('discord: typing indicator failed'));
-      this.ctx.waitUntil(request);
-    };
-    indicate();
-    this.typingTimer = setInterval(indicate, 8000);
+  private async showTyping(channel: string): Promise<void> {
+    await this.discord
+      .typing({ channel })
+      .catch(() => console.warn('discord: typing indicator failed'));
   }
 
   private processNext = async (): Promise<void> => {
@@ -370,9 +381,6 @@ export class Conversation extends DurableObject<Env> {
         this.finish(job.id);
         return;
       }
-      if (incoming.explicit) {
-        this.startTyping(incoming.channelId);
-      }
       const client = new Anthropic({
         apiKey: this.env.ANTHROPIC_API_KEY,
         maxRetries: 0,
@@ -446,6 +454,23 @@ export class Conversation extends DurableObject<Env> {
       return;
     }
     if (Date.now() < job.started_at + MAX_RUN_MS) {
+      const fallback = FALLBACK_CHECKS[job.fallback_stage];
+      if (fallback !== undefined && Date.now() >= job.started_at + fallback) {
+        sql.exec(
+          'UPDATE jobs SET fallback_stage = fallback_stage + 1 WHERE id = ?',
+          job.id,
+        );
+        try {
+          if (await this.checkTurn(job, sessionId)) {
+            return;
+          }
+        } catch {
+          console.error('cma: fallback turn check failed');
+        }
+      }
+      if (job.typing_active) {
+        await this.showTyping(job.channel_id);
+      }
       return;
     }
     try {
@@ -566,18 +591,22 @@ export class Conversation extends DurableObject<Env> {
                 Date.now(),
               );
               try {
+                const executionPromise =
+                  call.name === 'discord_start_typing'
+                    ? this.enableTyping(job, call.input)
+                    : runDiscordTool(
+                        {
+                          guildId: this.env.DISCORD_GUILD_ID,
+                          botId: this.env.DISCORD_APPLICATION_ID,
+                          currentChannel: job.channel_id,
+                          triggeringMessage: job.id,
+                          callId: call.id,
+                        },
+                        call.name,
+                        call.input,
+                      );
                 // oxlint-disable-next-line eslint/no-await-in-loop -- tool calls must remain ordered
-                const value = await runDiscordTool(
-                  {
-                    guildId: this.env.DISCORD_GUILD_ID,
-                    botId: this.env.DISCORD_APPLICATION_ID,
-                    currentChannel: job.channel_id,
-                    triggeringMessage: job.id,
-                    callId: call.id,
-                  },
-                  call.name,
-                  call.input,
-                );
+                const value = await executionPromise;
                 result = { content: JSON.stringify(value), isError: false };
                 if (!result.isError && isDiscordWrite(call.name)) {
                   sql.exec(
@@ -647,10 +676,23 @@ export class Conversation extends DurableObject<Env> {
   }
 
   private finish(jobId: string): void {
-    if (this.typingTimer !== undefined) {
-      clearInterval(this.typingTimer);
-      this.typingTimer = undefined;
-    }
     this.ctx.storage.sql.exec('DELETE FROM jobs WHERE id = ?', jobId);
+  }
+
+  private async enableTyping(job: Job, input: unknown): Promise<unknown> {
+    if (
+      !input ||
+      typeof input !== 'object' ||
+      Array.isArray(input) ||
+      Object.keys(input).length
+    ) {
+      throw new DiscordToolError('Typing takes no arguments.');
+    }
+    this.ctx.storage.sql.exec(
+      'UPDATE jobs SET typing_active = 1 WHERE id = ?',
+      job.id,
+    );
+    await this.showTyping(job.channel_id);
+    return { started: true };
   }
 }
