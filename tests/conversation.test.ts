@@ -326,6 +326,28 @@ describe('Discord conversation queue', () => {
     first.db.close();
   });
 
+  it.each([
+    ['agent revision', { CMA_AGENT_REVISION: '2' }],
+    ['environment', { CMA_ENVIRONMENT_ID: 'new-environment' }],
+    ['memory store', { CMA_MEMORY_STORE_ID: 'new-store' }],
+  ])('creates a fresh session when the %s changes', async (_label, changed) => {
+    mocks.create
+      .mockResolvedValueOnce({ id: 'old-session' })
+      .mockResolvedValueOnce({ id: 'new-session' });
+    const first = setup({ CMA_AGENT_REVISION: '1' });
+    await first.conversation.accept(incoming('before-change'));
+    await first.tick();
+    await first.conversation.onSessionEvent('old-session', false);
+    const restarted = setup({ CMA_AGENT_REVISION: '1', ...changed }, first.db);
+    await restarted.conversation.accept(incoming('after-change'));
+    await restarted.tick();
+    expect(mocks.send.mock.calls.map(([session]) => session)).toEqual([
+      'old-session',
+      'new-session',
+    ]);
+    first.db.close();
+  });
+
   it('keeps separate sessions for separate channel objects', async () => {
     mocks.create
       .mockResolvedValueOnce({ id: 'first-session' })

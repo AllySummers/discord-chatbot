@@ -1,4 +1,6 @@
+/* oxlint-disable eslint/no-await-in-loop -- Process uploads sequentially to bound Worker memory. */
 import type Anthropic from '@anthropic-ai/sdk';
+import type { ChannelMessage } from './policy';
 
 export interface CmaSettings {
   agentId: string;
@@ -10,7 +12,9 @@ export interface CmaSettings {
   workspaceId?: string;
 }
 
-const userEvent = (userId: string, text: string) => {
+type ImageBlock = Anthropic.Beta.Sessions.BetaManagedAgentsImageBlock;
+
+const userEvent = (userId: string, text: string, images: ImageBlock[] = []) => {
   if (!userId || !text.trim() || text.length > 16_000) {
     throw new Error('Invalid message input');
   }
@@ -21,6 +25,7 @@ const userEvent = (userId: string, text: string) => {
         type: 'text' as const,
         text: JSON.stringify({ discord_user_id: userId, message: text }),
       },
+      ...images,
     ],
   };
 };
@@ -74,12 +79,88 @@ export const createCmaClient = (client: Anthropic, settings: CmaSettings) => {
         ],
         ...workspace,
       }),
-    sendMessage: async (sessionId: string, userId: string, text: string) => {
+    forwardAttachments: async (
+      sessionId: string,
+      attachments: NonNullable<ChannelMessage['attachments']>,
+    ) => {
+      const files: Array<{ filename: string; path?: string; error?: string }> =
+        [];
+      const images: ImageBlock[] = [];
+      for (const attachment of attachments) {
+        try {
+          if (
+            !Number.isSafeInteger(attachment.size) ||
+            attachment.size < 0 ||
+            attachment.size > 20 * 1024 * 1024
+          ) {
+            throw new Error('Attachment exceeds the 20 MiB limit');
+          }
+          const url = new URL(attachment.url);
+          if (
+            url.protocol !== 'https:' ||
+            url.hostname !== 'cdn.discordapp.com' ||
+            url.username ||
+            url.password ||
+            url.port
+          ) {
+            throw new Error('Invalid attachment URL');
+          }
+          const response = await fetch(url, { redirect: 'error' });
+          if (!response.ok) {
+            throw new Error('Attachment download failed');
+          }
+          const blob = await response.blob();
+          if (blob.size !== attachment.size) {
+            throw new Error('Attachment size mismatch');
+          }
+          const uploaded = await client.files.upload({
+            file: new File([blob], attachment.filename, {
+              type: attachment.content_type ?? 'application/octet-stream',
+            }),
+          });
+          const resource = await client.beta.sessions.resources.add(sessionId, {
+            type: 'file',
+            file_id: uploaded.id,
+            ...workspace,
+          });
+          if (resource.type !== 'file') {
+            throw new Error('Unexpected resource type');
+          }
+          files.push({
+            filename: attachment.filename,
+            path: resource.mount_path ?? `/mnt/session/uploads/${uploaded.id}`,
+          });
+          if (
+            ['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(
+              attachment.content_type ?? '',
+            )
+          ) {
+            images.push({
+              type: 'image',
+              source: { type: 'file', file_id: uploaded.id },
+            });
+          }
+        } catch {
+          files.push({
+            filename: attachment.filename,
+            error: 'Attachment could not be forwarded (maximum 20 MiB).',
+          });
+        }
+      }
+      return { files, images };
+    },
+    // oxlint-disable-next-line eslint/max-params -- Session, author, text and image blocks are separate API inputs.
+    sendMessage: async (
+      sessionId: string,
+      userId: string,
+      text: string,
+      images: ImageBlock[] = [],
+    ) => {
       if (!sessionId) {
         throw new Error('Missing managed-agent session');
       }
       return client.beta.sessions.events.send(sessionId, {
-        events: [userEvent(userId, text)],
+        events: [userEvent(userId, text, images)],
         ...workspace,
       });
     },

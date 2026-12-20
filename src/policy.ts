@@ -48,6 +48,17 @@ const gatewayMessage = z.object({
   }),
   member: z.object({ nick: z.unknown().optional() }).nullish(),
   content: z.unknown().optional(),
+  attachments: z
+    .array(
+      z.object({
+        id: z.string(),
+        filename: z.string(),
+        url: z.string(),
+        size: z.number(),
+        content_type: z.string().optional(),
+      }),
+    )
+    .optional(),
   timestamp: z.unknown().optional(),
   webhook_id: z.unknown().optional(),
   mentions: z.array(gatewayAuthor.nullish()).optional(),
@@ -80,6 +91,13 @@ export interface ChannelMessage {
   channelId: string;
   author: { id: string; name: string };
   text: string;
+  attachments?: Array<{
+    id: string;
+    filename: string;
+    url: string;
+    size: number;
+    content_type?: string;
+  }>;
   timestamp: string;
   mentions: string[];
   reply: { id: string; authorId: string | null; text: string } | null;
@@ -129,7 +147,7 @@ export const parseGatewayMessage = (
     match && snowflake(quoted?.author?.id) ? quoted.author.id : null;
   const explicit = mentions.includes(bot) || authorId === bot;
   const text = clipped(data.content, 2000);
-  if (!explicit && !text.trim()) {
+  if (!explicit && !text.trim() && !data.attachments?.length) {
     return;
   }
   return {
@@ -144,6 +162,7 @@ export const parseGatewayMessage = (
       ),
     },
     text,
+    attachments: data.attachments,
     timestamp: clipped(data.timestamp, 40),
     mentions: mentions.slice(0, 20),
     reply: localReply

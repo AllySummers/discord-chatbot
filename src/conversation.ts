@@ -348,6 +348,7 @@ export class Conversation extends DurableObject<Env> {
           const entry = JSON.parse(message) as ChannelMessage;
           return {
             ...entry,
+            attachments: undefined,
             text: entry.text.slice(0, 300),
             mentions: entry.mentions.slice(0, 4),
             reply: entry.reply && { ...entry.reply, text: '' },
@@ -359,7 +360,7 @@ export class Conversation extends DurableObject<Env> {
         )
         .toArray()[0]?.last_write;
       const context = {
-        incoming,
+        incoming: { ...incoming, attachments: undefined },
         recent,
         lastParticipation: last ? new Date(last).toISOString() : null,
       };
@@ -397,9 +398,10 @@ export class Conversation extends DurableObject<Env> {
       });
 
       const revision = JSON.stringify([
-        2,
+        3,
         this.env.CMA_AGENT_ID,
         this.env.CMA_AGENT_REVISION ?? '',
+        this.env.CMA_ENVIRONMENT_ID,
       ]);
       if (
         sessionId &&
@@ -429,10 +431,15 @@ export class Conversation extends DurableObject<Env> {
         Date.now(),
         job.id,
       );
+      const forwarded = await cma.forwardAttachments(
+        sessionId,
+        incoming.attachments ?? [],
+      );
       const sent = await cma.sendMessage(
         sessionId,
         job.user_id,
-        JSON.stringify(context),
+        JSON.stringify({ ...context, attachments: forwarded.files }),
+        forwarded.images,
       );
       const eventId = sent.data?.find(
         (event) => event.type === 'user.message',

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type Anthropic from '@anthropic-ai/sdk';
 import { createCmaClient } from '../src/cma';
 
@@ -7,8 +7,18 @@ const setup = () => {
     id: 'session',
   }));
   const send = vi.fn<() => Promise<object>>(async () => ({}));
+  const upload = vi.fn<(input: { file: File }) => Promise<{ id: string }>>(
+    async (_input) => ({ id: 'file-id' }),
+  );
+  const add = vi.fn<() => Promise<{ type: string; mount_path: string }>>(
+    async () => ({
+      type: 'file',
+      mount_path: '/mnt/session/uploads/file-id',
+    }),
+  );
   const client = {
-    beta: { sessions: { create, events: { send } } },
+    files: { upload },
+    beta: { sessions: { create, resources: { add }, events: { send } } },
   } as unknown as Anthropic;
   const cma = createCmaClient(client, {
     agentId: 'agent',
@@ -16,10 +26,12 @@ const setup = () => {
     memoryStoreId: 'shared-store',
     maxCostCents: 25,
   });
-  return { cma, create, send };
+  return { cma, create, send, upload, add };
 };
 
 describe('managed-agent API boundary', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it('creates a budgeted session and submits follow-ups to its server-provided ID', async () => {
     const { cma, create, send } = setup();
     await cma.createSession();
@@ -57,6 +69,53 @@ describe('managed-agent API boundary', () => {
         },
       ],
     });
+  });
+
+  it('mounts original files and sends supported images as image blocks', async () => {
+    const { cma, upload, add, send } = setup();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('abc')),
+    );
+    const attachments = [
+      {
+        id: '1',
+        filename: 'image.png',
+        content_type: 'image/png',
+        size: 3,
+        url: 'https://cdn.discordapp.com/attachments/1/2/image.png',
+      },
+      {
+        id: '2',
+        filename: 'data.bin',
+        content_type: 'application/octet-stream',
+        size: 3,
+        url: 'https://cdn.discordapp.com/attachments/1/3/data.bin',
+      },
+      { id: '3', filename: 'bad', size: 3, url: 'https://example.com/bad' },
+    ];
+    const result = await cma.forwardAttachments('session', attachments);
+    expect(upload).toHaveBeenCalledTimes(2);
+    await expect(upload.mock.calls[0]?.[0].file.text()).resolves.toBe('abc');
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(result.files).toEqual([
+      { filename: 'image.png', path: '/mnt/session/uploads/file-id' },
+      { filename: 'data.bin', path: '/mnt/session/uploads/file-id' },
+      { filename: 'bad', error: expect.any(String) },
+    ]);
+    await cma.sendMessage('session', 'user', 'look', result.images);
+    expect(send).toHaveBeenCalledWith(
+      'session',
+      expect.objectContaining({
+        events: [
+          expect.objectContaining({
+            content: expect.arrayContaining([
+              { type: 'image', source: { type: 'file', file_id: 'file-id' } },
+            ]),
+          }),
+        ],
+      }),
+    );
   });
 
   it('rejects unbudgeted sessions and invalid input before calling the API', async () => {
