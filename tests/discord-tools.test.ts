@@ -46,6 +46,82 @@ describe('Discord tools', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it('discovers channels and active threads in the configured server', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json([metadata]))
+      .mockResolvedValueOnce(
+        Response.json({
+          threads: [{ ...metadata, parent_id: origin }],
+          members: [],
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      run('discord_list_channels', { query: 'help' }),
+    ).resolves.toEqual([expect.objectContaining({ id: target, name: 'help' })]);
+    await expect(run('discord_list_threads', {})).resolves.toEqual({
+      threads: [expect.objectContaining({ id: target, parent_id: origin })],
+      has_more: false,
+    });
+  });
+
+  it('searches messages and preserves links to their channels', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({
+        total_results: 1,
+        messages: [[{ ...entry, channel_id: target }]],
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      run('discord_search_messages', { query: 'FAQ' }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        total_results: 1,
+        messages: [
+          expect.objectContaining({ url: `${channelUrl}/${message}` }),
+        ],
+      }),
+    );
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(
+      `/guilds/${guild}/messages/search?`,
+    );
+  });
+
+  it('reports an unindexed search instead of claiming there are no results', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValueOnce(
+        Response.json(
+          {
+            message: 'Index not yet available',
+            code: 110_000,
+            retry_after: 2,
+          },
+          { status: 202 },
+        ),
+      ),
+    );
+    await expect(
+      run('discord_search_messages', { query: 'FAQ' }),
+    ).rejects.toThrow('search is not ready');
+  });
+
+  it('loads messages around a message and rejects conflicting cursors', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(metadata))
+      .mockResolvedValueOnce(Response.json([entry]));
+    vi.stubGlobal('fetch', fetchMock);
+    await run('discord_recent_messages', { channel: target, around: message });
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain(`around=${message}`);
+    await expect(
+      run('discord_recent_messages', { before: message, after: trigger }),
+    ).rejects.toThrow('only one');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('does not follow redirects with bot credentials', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()

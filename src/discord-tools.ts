@@ -9,6 +9,10 @@ import {
   getChannelMessage,
   getChannelMessages,
   getChannelPins,
+  getGuildChannels,
+  listActiveGuildThreads,
+  listPublicArchivedThreads,
+  searchGuildMessages,
   type Message,
 } from '@discordkit/client';
 import * as z from 'zod';
@@ -125,7 +129,28 @@ const summarizeMessage = (
 ) => ({
   id: entry.id,
   author: entry.author.globalName ?? entry.author.username,
+  author_id: entry.author.id,
   text: entry.content.slice(0, 1800),
+  truncated: entry.content.length > 1800,
+  reply_to: entry.messageReference?.messageId ?? null,
+  attachments: (entry.attachments ?? [])
+    .slice(0, 10)
+    .map(({ filename, contentType, size, url }) => ({
+      filename,
+      content_type: contentType,
+      size,
+      url,
+    })),
+  embeds: (entry.embeds ?? [])
+    .slice(0, 5)
+    .map(({ title, description, url }) => ({
+      title,
+      description: description?.slice(0, 1000),
+      url,
+    })),
+  reactions: (entry.reactions ?? [])
+    .slice(0, 10)
+    .map((reaction) => ({ emoji: reaction.emoji, count: reaction.count })),
   timestamp: entry.timestamp,
   url: `https://discord.com/channels/${guildId}/${channelId}/${entry.id}`,
 });
@@ -237,22 +262,134 @@ const tools = {
   }),
   discord_recent_messages: tool({
     description:
-      'Read recent messages from a text channel the bot can access, newest first. Use only when needed for the request.',
-    schema: z.strictObject({ channel, limit }),
+      'Read messages from a channel the bot can access, newest first. Optionally navigate before, after, or around a message ID. Use only when needed for the request.',
+    schema: z.strictObject({
+      channel,
+      limit,
+      before: messageIdSchema.optional(),
+      after: messageIdSchema.optional(),
+      around: messageIdSchema.optional(),
+    }),
     execute: async (context, args) => {
+      if ([args.before, args.after, args.around].filter(Boolean).length > 1) {
+        throw new DiscordToolError('Use only one of before, after, or around.');
+      }
       const resolved = await resolveChannel(context, args.channel);
       const messages = await getChannelMessages({
         channel: resolved.channelId,
         params: {
           limit: args.limit,
-          ...(resolved.channelId === context.currentChannel
-            ? { before: context.triggeringMessage }
-            : {}),
+          ...(args.before
+            ? { before: args.before }
+            : args.after
+              ? { after: args.after }
+              : args.around
+                ? { around: args.around }
+                : resolved.channelId === context.currentChannel
+                  ? { before: context.triggeringMessage }
+                  : {}),
         },
       });
       return messages.map((message) =>
         summarizeMessage(message, resolved.guildId, resolved.channelId),
       );
+    },
+  }),
+  discord_list_channels: tool({
+    description:
+      'List channels in the current server that the bot can view, optionally filtering by name.',
+    schema: z.strictObject({ query: z.string().max(100).optional() }),
+    execute: async (context, args) => {
+      const channels = await getGuildChannels({ guild: context.guildId });
+      return channels
+        .filter(
+          (entry) =>
+            !args.query ||
+            (entry.name ?? '').toLowerCase().includes(args.query.toLowerCase()),
+        )
+        .slice(0, 100)
+        .map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          type: entry.type,
+          parent_id: 'parentId' in entry ? entry.parentId : null,
+          topic: entry.topic ?? null,
+        }));
+    },
+  }),
+  discord_search_messages: tool({
+    description:
+      'Search messages in the current server. Use history around a result to read its context.',
+    schema: z.strictObject({
+      query: z.string().min(1).max(1024),
+      channel_id: messageIdSchema.optional(),
+      author_id: messageIdSchema.optional(),
+      limit,
+    }),
+    execute: async (context, args) => {
+      const result = await searchGuildMessages({
+        guild: context.guildId,
+        params: {
+          content: args.query,
+          limit: args.limit,
+          ...(args.channel_id && { channelId: [args.channel_id] }),
+          ...(args.author_id && { authorId: [args.author_id] }),
+        },
+      });
+      if (!Array.isArray(result.messages)) {
+        throw new DiscordToolError(
+          'Discord search is not ready; try again later.',
+        );
+      }
+      return {
+        total_results: result.totalResults,
+        messages: result.messages
+          .flat()
+          .map((entry) =>
+            summarizeMessage(entry, context.guildId, entry.channelId),
+          ),
+      };
+    },
+  }),
+  discord_list_threads: tool({
+    description:
+      'List active threads in the server, or archived public threads in a specified channel.',
+    schema: z.strictObject({
+      channel,
+      archived: z.boolean().default(false),
+      limit,
+    }),
+    execute: async (context, args) => {
+      if (args.archived) {
+        const resolved = await resolveChannel(context, args.channel);
+        const result = await listPublicArchivedThreads({
+          channel: resolved.channelId,
+          params: { limit: args.limit },
+        });
+        return {
+          threads: result.threads.map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            parent_id: entry.parentId,
+          })),
+          has_more: result.hasMore,
+        };
+      }
+      const result = await listActiveGuildThreads({ guild: context.guildId });
+      const resolved = args.channel
+        ? await resolveChannel(context, args.channel)
+        : undefined;
+      const threads = result.threads.filter(
+        (entry) => !resolved || entry.parentId === resolved.channelId,
+      );
+      return {
+        threads: threads.slice(0, args.limit).map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          parent_id: entry.parentId,
+        })),
+        has_more: threads.length > args.limit,
+      };
     },
   }),
   discord_get_channel: tool({
