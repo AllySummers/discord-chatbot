@@ -98,6 +98,7 @@ export const createCmaClient = (client: Anthropic, settings: CmaSettings) => {
         [];
       const images: ImageBlock[] = [];
       for (const attachment of attachments) {
+        let stage = 'validation';
         try {
           if (
             !Number.isSafeInteger(attachment.size) ||
@@ -116,19 +117,24 @@ export const createCmaClient = (client: Anthropic, settings: CmaSettings) => {
           ) {
             throw new Error('Invalid attachment URL');
           }
+          stage = 'download';
           const response = await fetch(url, { redirect: 'error' });
           if (!response.ok) {
-            throw new Error('Attachment download failed');
+            throw Object.assign(new Error('Attachment download failed'), {
+              status: response.status,
+            });
           }
           const blob = await response.blob();
           if (blob.size !== attachment.size) {
             throw new Error('Attachment size mismatch');
           }
+          stage = 'upload';
           const uploaded = await client.files.upload({
             file: new File([blob], attachment.filename, {
               type: attachment.content_type ?? 'application/octet-stream',
             }),
           });
+          stage = 'mount';
           const resource = await client.beta.sessions.resources.add(sessionId, {
             type: 'file',
             file_id: uploaded.id,
@@ -151,10 +157,25 @@ export const createCmaClient = (client: Anthropic, settings: CmaSettings) => {
               source: { type: 'file', file_id: uploaded.id },
             });
           }
-        } catch {
+        } catch (error) {
+          console.error('Attachment forwarding failed', {
+            stage,
+            error: error instanceof Error ? error.name : 'UnknownError',
+            status:
+              typeof error === 'object' &&
+              error !== null &&
+              'status' in error &&
+              typeof error.status === 'number'
+                ? error.status
+                : undefined,
+          });
           files.push({
             filename: attachment.filename,
-            error: 'Attachment could not be forwarded (maximum 20 MiB).',
+            error:
+              Number.isSafeInteger(attachment.size) &&
+              attachment.size > 20 * 1024 * 1024
+                ? 'Attachment exceeds the 20 MiB limit.'
+                : 'Attachment could not be forwarded.',
           });
         }
       }

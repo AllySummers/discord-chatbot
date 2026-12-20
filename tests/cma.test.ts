@@ -114,6 +114,7 @@ describe('managed-agent API boundary', () => {
       { id: '3', filename: 'bad', size: 3, url: 'https://example.com/bad' },
     ];
     const result = await cma.forwardAttachments('session', attachments);
+    expect(fetch).toHaveBeenCalledWith(expect.any(URL), { redirect: 'error' });
     expect(upload).toHaveBeenCalledTimes(2);
     await expect(upload.mock.calls[0]?.[0].file.text()).resolves.toBe('abc');
     expect(add).toHaveBeenCalledTimes(2);
@@ -135,6 +136,46 @@ describe('managed-agent API boundary', () => {
         ],
       }),
     );
+  });
+
+  it('reports the size limit only when an attachment exceeds it', async () => {
+    const { cma, upload } = setup();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('failed', { status: 403 })),
+    );
+    const log = vi.spyOn(console, 'error').mockReturnValue();
+    try {
+      const result = await cma.forwardAttachments('session', [
+        {
+          id: '1',
+          filename: 'small.txt',
+          size: 116_000,
+          url: 'https://cdn.discordapp.com/attachments/1/2/small.txt',
+        },
+        {
+          id: '2',
+          filename: 'large.txt',
+          size: 20 * 1024 * 1024 + 1,
+          url: 'https://cdn.discordapp.com/attachments/1/3/large.txt',
+        },
+      ]);
+      expect(result.files).toEqual([
+        { filename: 'small.txt', error: 'Attachment could not be forwarded.' },
+        {
+          filename: 'large.txt',
+          error: 'Attachment exceeds the 20 MiB limit.',
+        },
+      ]);
+      expect(log).toHaveBeenCalledWith('Attachment forwarding failed', {
+        stage: 'download',
+        error: 'Error',
+        status: 403,
+      });
+      expect(upload).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('rejects unbudgeted sessions and invalid input before calling the API', async () => {

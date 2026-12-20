@@ -8,8 +8,8 @@ export default defineConfig({
   worker: {
     name: workerName,
     entrypoint: './src/index.ts',
-    compatibilityDate: '2026-12-17',
-    compatibilityFlags: ['nodejs_compat'],
+    compatibilityDate: '2026-12-20',
+    compatibilityFlags: ['nodejs_compat', 'fetch_redirect_error'],
     domains: hostname && !hostname.endsWith('.workers.dev') ? [hostname] : [],
     observability: {
       enabled: true,
