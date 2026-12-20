@@ -18,3 +18,12 @@ index 6a0e151ed1bf58be653f48abdb478b113ecec5c628a539bd1661c4191e707691..8f5e1eaf
  			body: request.body,
  			headers
  		});
+
+diff --git a/dist/validations/fileUpload.mjs b/dist/validations/fileUpload.mjs
+--- a/dist/validations/fileUpload.mjs
++++ b/dist/validations/fileUpload.mjs
+@@ -63 +62,0 @@ const toMultipartBody = (body, toSnakeKeys) => {
+-	const payloadJson = new Blob([JSON.stringify(toSnakeKeys(payload))], { type: `application/json` });
+@@ -66 +65 @@ const toMultipartBody = (body, toSnakeKeys) => {
+-	form.append(`payload_json`, payloadJson);
++	form.append(`payload_json`, JSON.stringify(toSnakeKeys(payload)));

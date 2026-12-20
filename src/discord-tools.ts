@@ -311,6 +311,63 @@ const tools = {
       return { message_id: sent.id };
     },
   }),
+  discord_generate_meme: tool({
+    description:
+      'Generate a meme from a memegen.link template and attach the image to the current channel. Use the template ID and provide text lines in order. Find template IDs from https://memegen.link/templates.',
+    schema: z.strictObject({
+      template_id: z.string().regex(/^[a-z0-9_-]{1,40}$/i),
+      text: z.array(z.string().trim().min(1).max(200)).min(1).max(10),
+      caption: content.optional().describe('Optional message to send with the meme.'),
+      reply_to: messageIdSchema.optional(),
+    }),
+    write: true,
+    execute: async (context, args) => {
+      const response = await fetch('https://api.memegen.link/images', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams([
+          ['template_id', args.template_id],
+          ...args.text.map((line) => ['text[]', line] as [string, string]),
+        ]),
+      });
+      if (!response.ok) {
+        throw new DiscordToolError(`Meme generation failed (${response.status}).`);
+      }
+      const result: unknown = await response.json();
+      if (
+        !result ||
+        typeof result !== 'object' ||
+        !('url' in result) ||
+        typeof result.url !== 'string'
+      ) {
+        throw new DiscordToolError('Meme API returned an invalid image URL.');
+      }
+      const imageUrl = new URL(result.url);
+      if (imageUrl.protocol !== 'https:' || imageUrl.hostname !== 'api.memegen.link') {
+        throw new DiscordToolError('Meme API returned an unexpected image URL.');
+      }
+      const imageResponse = await fetch(imageUrl);
+      const imageType = imageResponse.headers.get('content-type')?.split(';')[0];
+      if (!imageResponse.ok || !imageType?.startsWith('image/')) {
+        throw new DiscordToolError('Could not download the generated meme image.');
+      }
+      const image = await imageResponse.blob();
+      if (image.size === 0 || image.size > 8 * 1024 * 1024) {
+        throw new DiscordToolError('Generated meme image is empty or too large to attach.');
+      }
+      const sent = await createMessage({
+        channel: context.currentChannel,
+        body: {
+          ...(args.caption && { content: args.caption }),
+          allowedMentions: context.scheduled ? mentionsDisabled : { parse: ['users'], repliedUser: false },
+          files: [{ filename: 'meme.png', content: image, contentType: imageType }],
+          ...(context.callId && { nonce: await nonceForCall(context.callId), enforceNonce: true }),
+          ...(args.reply_to && { messageReference: { messageId: args.reply_to, failIfNotExists: true } }),
+        },
+      });
+      return { message_id: sent.id, image_url: imageUrl.href };
+    },
+  }),
   discord_edit_message: tool({
     description:
       'Correct a message previously sent by this bot in the current channel.',

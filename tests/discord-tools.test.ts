@@ -46,6 +46,38 @@ describe('Discord tools', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it('generates a meme and attaches the downloaded image', async () => {
+    const image = new Blob(['png-bytes'], { type: 'image/png' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ url: 'https://api.memegen.link/images/aag/hello/world.png' }),
+      )
+      .mockResolvedValueOnce(new Response(image, { headers: { 'content-type': 'image/png' } }))
+      .mockResolvedValueOnce(Response.json({ id: message }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      run('discord_generate_meme', {
+        template_id: 'aag',
+        text: ['hello', 'world'],
+        caption: 'Meme time',
+        reply_to: trigger,
+      }),
+    ).resolves.toEqual({
+      message_id: message,
+      image_url: 'https://api.memegen.link/images/aag/hello/world.png',
+    });
+    expect(String(fetchMock.mock.calls[0]?.[1]?.body)).toContain('template_id=aag');
+    expect(String(fetchMock.mock.calls[0]?.[1]?.body)).toContain('text%5B%5D=hello');
+    const multipart = fetchMock.mock.calls[2]?.[1]?.body;
+    expect(multipart).toBeInstanceOf(FormData);
+    const payload = (multipart as FormData).get('payload_json');
+    expect(typeof payload).toBe('string');
+    expect(payload).toContain('Meme time');
+    expect((multipart as FormData).getAll('payload_json')).toHaveLength(1);
+    expect((multipart as FormData).get('files[0]')).toBeInstanceOf(Blob);
+  });
+
   it('creates and cancels channel schedules for the requesting user', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
