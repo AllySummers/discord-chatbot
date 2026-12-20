@@ -2,6 +2,7 @@ minimumReleaseAgeExclude:
   - '@anthropic-ai/sdk@1.23.0'
 allowBuilds:
   core-js-pure: false
+  esbuild: false
   workerd: true
 patchedDependencies:
   '@discordkit/core@4.3.0': patches/@discordkit__core@4.3.0.patch

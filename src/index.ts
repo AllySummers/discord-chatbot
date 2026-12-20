@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
 export { Conversation } from './conversation';
+export { ChannelScheduler } from './scheduling';
 export { DiscordkitGateway as DiscordGatewayDO } from './discordkit-gateway';
 
 // Reuse the existing namespace with one object per Anthropic session.

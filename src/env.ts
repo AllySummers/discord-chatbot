@@ -1,10 +1,12 @@
 import type { Conversation } from './conversation';
 import type { DiscordkitGateway } from './discordkit-gateway';
 import type { IngressAgent } from './index';
+import type { ChannelScheduler } from './scheduling';
 
 export interface Env {
   DISCORD_GATEWAY: DurableObjectNamespace<DiscordkitGateway>;
   CONVERSATIONS: DurableObjectNamespace<Conversation>;
+  SCHEDULES: DurableObjectNamespace<ChannelScheduler>;
   SESSION_ROUTES: DurableObjectNamespace<IngressAgent>;
   ANTHROPIC_API_KEY: string;
   ANTHROPIC_WEBHOOK_SIGNING_KEY?: string;

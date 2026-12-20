@@ -103,6 +103,7 @@ export interface ChannelMessage {
   reply: { id: string; authorId: string | null; text: string } | null;
   explicit: boolean;
   interactionMessageId?: string;
+  scheduled?: { scheduleId: string; dueAt: string; mode: 'message' | 'agent' };
 }
 
 export const parseGatewayMessage = (

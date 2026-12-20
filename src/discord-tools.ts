@@ -25,6 +25,7 @@ import {
 } from './components.ts';
 // oxlint-disable-next-line import/extensions -- native Node runs provisioning directly
 import { DiscordToolError } from './discordkit-rest.ts';
+import type { ScheduledTask } from './scheduling';
 
 const snowflake = /^\d{17,20}$/;
 const discordLink =
@@ -72,6 +73,13 @@ interface ToolContext {
   botId?: string;
   callId?: string;
   saveModal?: (id: string, modal: StoredModal) => Promise<void>;
+  schedules?: {
+    create: (task: ScheduledTask, at: string) => Promise<unknown>;
+    list: () => Promise<unknown>;
+    cancel: (id: string, userId: string) => Promise<boolean>;
+  };
+  userId?: string;
+  scheduled?: boolean;
 }
 
 const messageIdSchema = z.string().regex(snowflake);
@@ -189,6 +197,71 @@ const checkOwnedMessage = async (context: ToolContext, message: string) => {
 };
 
 const tools = {
+  discord_schedule_create: tool({
+    description:
+      'Schedule a one-time action in this channel. Use an ISO 8601 date and time with explicit UTC offset. Message mode posts the exact text; agent mode asks the agent to perform a task at that time. Ask for a time zone if unclear. Always state the scheduled time and time zone.',
+    schema: z.strictObject({
+      at: z.iso
+        .datetime({ offset: true })
+        .describe('ISO 8601 timestamp with Z or explicit offset.'),
+      mode: z.enum(['message', 'agent']),
+      content: z
+        .string()
+        .trim()
+        .min(1)
+        .max(1800)
+        .describe('Exact message text or the task to perform.'),
+    }),
+    write: true,
+    execute: async (context, args) => {
+      if (!context.schedules || !context.userId || !context.callId) {
+        throw new DiscordToolError('Scheduling is unavailable.');
+      }
+      const at = new Date(args.at);
+      if (
+        at.getTime() <= Date.now() ||
+        at.getTime() > Date.now() + 366 * 86_400_000
+      ) {
+        throw new DiscordToolError('Choose a time within the next 366 days.');
+      }
+      return context.schedules.create(
+        {
+          guildId: context.guildId,
+          channelId: context.currentChannel,
+          creatorId: context.userId,
+          sourceMessageId: context.triggeringMessage,
+          callId: context.callId,
+          mode: args.mode,
+          content: args.content,
+        },
+        args.at,
+      );
+    },
+  }),
+  discord_schedule_list: tool({
+    description: 'List upcoming scheduled actions for this channel.',
+    schema: z.strictObject({}),
+    execute: async (context) => {
+      if (!context.schedules) {
+        throw new DiscordToolError('Scheduling is unavailable.');
+      }
+      return context.schedules.list();
+    },
+  }),
+  discord_schedule_cancel: tool({
+    description:
+      'Cancel a scheduled action created by the requesting user in this channel.',
+    schema: z.strictObject({ id: z.string().min(1).max(100) }),
+    write: true,
+    execute: async (context, args) => {
+      if (!context.schedules || !context.userId) {
+        throw new DiscordToolError('Scheduling is unavailable.');
+      }
+      return {
+        cancelled: await context.schedules.cancel(args.id, context.userId),
+      };
+    },
+  }),
   discord_send_message: tool({
     description:
       'Send a message to the current channel. Supply reply_to to reply inline to a specific message in that channel.',
@@ -335,7 +408,8 @@ const tools = {
               ? { after: args.after }
               : args.around
                 ? { around: args.around }
-                : resolved.channelId === context.currentChannel
+                : resolved.channelId === context.currentChannel &&
+                    !context.scheduled
                   ? { before: context.triggeringMessage }
                   : {}),
         },

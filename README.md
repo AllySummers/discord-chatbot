@@ -28,6 +28,12 @@ The agent can create and edit Discord components using Discord.js builders, incl
 
 Every visible action requires a Discord tool call. CMA can send a plain message or inline reply, add or remove its own reactions, and edit or delete its own messages. Writes target the triggering channel and are capped at three per turn. Posts and edits disable mention notifications. Read tools can discover channels and threads, search messages, navigate message history, and retrieve pins and channel metadata wherever the bot has Discord access. Search and discovery target the configured guild; direct channel reads can access other guilds the bot can access. These tools use the bot’s permissions, which may be broader than the requesting user’s permissions. The bot needs the Discord permissions for the actions it takes, including View Channel and Send Messages in Threads for thread replies. Private threads also require membership or Manage Threads; locked threads may restrict replies. Enable Message Content Intent to provide channel context.
 
+## Scheduling
+
+The bot can create, list, and cancel one-time actions in the current channel. It can post exact text or wake the agent to carry out a task. The creator can cancel a pending action; everyone in the channel can list its details. Ask for a time with a time zone: schedules accept timestamps with explicit offsets up to 366 days ahead. Recurring schedules are not yet supported. At most 50 pending actions are allowed per channel.
+
+Cloudflare's Scheduler stores actions in a separate per-channel Durable Object. Due actions are handed to the ordered channel queue and may run later if another turn is active. Handoffs are deduplicated. A fixed Discord message interrupted after its send begins is not retried because its outcome may be unknown; failures are logged. Agent actions consume the normal CMA session budget. Scheduled messages do not notify mentions.
+
 ## Deployment and operation
 
 `mise run deploy --dry-run` validates the configuration without provisioning or uploading. After approval, deploy with `mise run deploy`; the task supplies `.env.deploy` to `cf`. Deployment can create resources and replace an existing Worker's active traffic, so verify the account and hardcoded name first.

@@ -166,6 +166,79 @@ describe('Discord conversation queue', () => {
     vi.useRealTimers();
   });
 
+  it('queues a scheduled message once and sends the exact content without invoking CMA', async () => {
+    const { conversation, db, tick, runTool } = setup();
+    const task = {
+      guildId: guild,
+      channelId: channel,
+      creatorId: user,
+      sourceMessageId: '100000000000000005',
+      callId: 'call',
+      mode: 'message' as const,
+      content: 'Game night!',
+    };
+    await conversation.receiveScheduledTask(task, 'schedule', now / 1000);
+    await conversation.receiveScheduledTask(task, 'schedule', now / 1000);
+    expect(db.prepare('SELECT id FROM jobs').all()).toHaveLength(1);
+    await tick();
+    expect(runTool).toHaveBeenCalledOnce();
+    expect(runTool).toHaveBeenCalledWith(
+      expect.objectContaining({ triggeringMessage: task.sourceMessageId }),
+      'discord_send_message',
+      { content: task.content },
+    );
+    expect(mocks.send).not.toHaveBeenCalled();
+    await conversation.receiveScheduledTask(task, 'schedule', now / 1000);
+    expect(db.prepare('SELECT id FROM jobs').all()).toHaveLength(0);
+    db.close();
+  });
+
+  it('routes a scheduled agent task through the regular channel session', async () => {
+    const { conversation, tick, db } = setup();
+    await conversation.receiveScheduledTask(
+      {
+        guildId: guild,
+        channelId: channel,
+        creatorId: user,
+        sourceMessageId: '100000000000000005',
+        callId: 'call',
+        mode: 'agent',
+        content: 'Check the poll',
+      },
+      'schedule',
+      now / 1000,
+    );
+    await tick();
+    expect(mocks.send).toHaveBeenCalledOnce();
+    expect(JSON.stringify(mocks.send.mock.calls[0])).toContain(
+      'Check the poll',
+    );
+    expect(JSON.stringify(mocks.send.mock.calls[0])).toContain('scheduled');
+    db.close();
+  });
+
+  it('does not replay a scheduled send interrupted after starting', async () => {
+    const { conversation, db, tick, runTool } = setup();
+    await conversation.receiveScheduledTask(
+      {
+        guildId: guild,
+        channelId: channel,
+        creatorId: user,
+        sourceMessageId: '100000000000000005',
+        callId: 'call',
+        mode: 'message',
+        content: 'Hello',
+      },
+      'schedule',
+      now / 1000,
+    );
+    db.prepare("UPDATE jobs SET phase = 'scheduled_sending'").run();
+    await tick();
+    expect(runTool).not.toHaveBeenCalled();
+    expect(db.prepare('SELECT id FROM jobs').all()).toEqual([]);
+    db.close();
+  });
+
   it('binds modal submissions to the opening user and expires them', async () => {
     const { conversation, values } = setup();
     const modal = { custom_id: 'cma:signup', title: 'Sign up', components: [] };

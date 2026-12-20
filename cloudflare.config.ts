@@ -31,6 +31,10 @@ export default defineConfig({
         worker: workerName,
         exportName: 'Conversation',
       }),
+      SCHEDULES: bindings.durableObject({
+        worker: workerName,
+        exportName: 'ChannelScheduler',
+      }),
       SESSION_ROUTES: bindings.durableObject({
         worker: workerName,
         exportName: 'IngressAgent',
@@ -54,6 +58,7 @@ export default defineConfig({
     },
     exports: {
       Conversation: exports.durableObject({ storage: 'sqlite' }),
+      ChannelScheduler: exports.durableObject({ storage: 'sqlite' }),
       IngressAgent: exports.durableObject({ storage: 'sqlite' }),
       // Preserve the existing namespace during an in-place deploy.
       ChatSdkStateAgent: exports.durableObject({ storage: 'sqlite' }),

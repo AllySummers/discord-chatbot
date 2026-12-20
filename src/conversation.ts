@@ -7,6 +7,7 @@ import { isDiscordWrite, runDiscordTool } from './discord-tools';
 import { Discord, DiscordToolError } from './discordkit-rest';
 import type { Env } from './env';
 import { channelIds, type ChannelMessage } from './policy';
+import type { ScheduledTask } from './scheduling';
 
 interface Job {
   [key: string]: string | number | null;
@@ -60,6 +61,9 @@ export class Conversation extends DurableObject<Env> {
       ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS admissions (
         id TEXT PRIMARY KEY, kind TEXT NOT NULL, received_at INTEGER NOT NULL
       )`);
+      ctx.storage.sql.exec(
+        'CREATE TABLE IF NOT EXISTS scheduled_receipts (id TEXT PRIMARY KEY, received_at INTEGER NOT NULL)',
+      );
       ctx.storage.sql.exec(
         'CREATE TABLE IF NOT EXISTS participation (id INTEGER PRIMARY KEY, last_write INTEGER NOT NULL)',
       );
@@ -138,6 +142,72 @@ export class Conversation extends DurableObject<Env> {
       return undefined;
     }
     return { sourceMessageId: value.sourceMessageId, action: value.action };
+  }
+
+  public async receiveScheduledTask(
+    task: ScheduledTask,
+    scheduleId: string,
+    scheduledTime: number,
+  ): Promise<void> {
+    const snowflake = /^\d{17,20}$/;
+    if (
+      task.guildId !== this.env.DISCORD_GUILD_ID ||
+      ![task.channelId, task.creatorId, task.sourceMessageId].every((id) =>
+        snowflake.test(id),
+      ) ||
+      !scheduleId ||
+      !Number.isFinite(scheduledTime) ||
+      !task.content ||
+      !['message', 'agent'].includes(task.mode)
+    ) {
+      throw new Error('Invalid scheduled task');
+    }
+    const id = `schedule:${scheduleId}:${scheduledTime}`;
+    const { sql } = this.ctx.storage;
+    if (
+      sql.exec('SELECT id FROM scheduled_receipts WHERE id = ?', id).toArray()
+        .length
+    ) {
+      return;
+    }
+    const queued = sql
+      .exec<{ count: number }>('SELECT count(*) AS count FROM jobs')
+      .one().count;
+    if (queued >= 100) {
+      throw new Error('Conversation queue is full');
+    }
+    const now = Date.now();
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm > now + 1000) {
+      await this.ctx.storage.setAlarm(now + 1000);
+    }
+    const message: ChannelMessage = {
+      id,
+      guildId: task.guildId,
+      channelId: task.channelId,
+      author: { id: task.creatorId, name: 'Scheduled task creator' },
+      text: task.content,
+      timestamp: new Date(now).toISOString(),
+      mentions: [],
+      reply: null,
+      explicit: true,
+      scheduled: {
+        scheduleId,
+        dueAt: new Date(scheduledTime * 1000).toISOString(),
+        mode: task.mode,
+      },
+    };
+    sql.exec('INSERT INTO scheduled_receipts VALUES (?, ?)', id, now);
+    sql.exec(
+      'INSERT INTO jobs (id, channel_id, user_id, content, phase, started_at, trigger_message) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      id,
+      task.channelId,
+      task.creatorId,
+      JSON.stringify(message),
+      task.mode === 'message' ? 'scheduled_message' : 'queued',
+      now,
+      task.sourceMessageId,
+    );
   }
 
   public async receiveGatewayMessage(message: ChannelMessage): Promise<void> {
@@ -353,6 +423,42 @@ export class Conversation extends DurableObject<Env> {
       return;
     }
 
+    if (job.phase === 'scheduled_sending') {
+      // A send interrupted after it began has an unknown outcome; do not replay it.
+      this.finish(job.id);
+      return;
+    }
+    if (job.phase === 'scheduled_message') {
+      const incoming = JSON.parse(job.content) as ChannelMessage;
+      sql.exec(
+        "UPDATE jobs SET phase = 'scheduled_sending' WHERE id = ?",
+        job.id,
+      );
+      try {
+        await runDiscordTool(
+          {
+            guildId: this.env.DISCORD_GUILD_ID,
+            currentChannel: job.channel_id,
+            triggeringMessage: job.trigger_message ?? '',
+            botId: this.env.DISCORD_APPLICATION_ID,
+            callId: job.id,
+          },
+          'discord_send_message',
+          { content: incoming.text },
+        );
+        sql.exec(
+          'INSERT OR REPLACE INTO participation VALUES (1, ?)',
+          Date.now(),
+        );
+      } catch {
+        console.error(
+          'discord: scheduled message failed or has an unknown outcome',
+        );
+      }
+      this.finish(job.id);
+      return;
+    }
+
     if (
       job.phase === 'creating' ||
       job.phase === 'submitting' ||
@@ -371,7 +477,7 @@ export class Conversation extends DurableObject<Env> {
       const incoming = JSON.parse(job.content) as ChannelMessage;
       if (
         incoming.guildId !== this.env.DISCORD_GUILD_ID ||
-        Date.now() - job.started_at >= MAX_RUN_MS
+        (!incoming.scheduled && Date.now() - job.started_at >= MAX_RUN_MS)
       ) {
         this.finish(job.id);
         return;
@@ -652,6 +758,13 @@ export class Conversation extends DurableObject<Env> {
                           currentChannel: job.channel_id,
                           triggeringMessage: job.trigger_message ?? job.id,
                           callId: call.id,
+                          userId: job.user_id,
+                          scheduled: job.id.startsWith('schedule:'),
+                          ...(call.name.startsWith('discord_schedule_') && {
+                            schedules: this.env.SCHEDULES.getByName(
+                              `${this.env.DISCORD_GUILD_ID}:${job.channel_id}`,
+                            ),
+                          }),
                           saveModal: (id, modal) =>
                             this.ctx.storage.put(`modal:${id}`, modal),
                         },

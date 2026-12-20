@@ -46,6 +46,49 @@ describe('Discord tools', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it('creates and cancels channel schedules for the requesting user', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const schedules = {
+      create: vi.fn().mockResolvedValue({ id: 'schedule' }),
+      list: vi.fn().mockResolvedValue([]),
+      cancel: vi.fn().mockResolvedValue(true),
+    };
+    const context = {
+      guildId: guild,
+      currentChannel: origin,
+      triggeringMessage: trigger,
+      userId: message,
+      callId: 'call',
+      schedules,
+    };
+    await runDiscordTool(context, 'discord_schedule_create', {
+      at: '2026-01-02T12:00:00-05:00',
+      mode: 'message',
+      content: 'Game night',
+    });
+    expect(schedules.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        creatorId: message,
+        sourceMessageId: trigger,
+        content: 'Game night',
+      }),
+      '2026-01-02T12:00:00-05:00',
+    );
+    await expect(
+      runDiscordTool(context, 'discord_schedule_cancel', { id: 'schedule' }),
+    ).resolves.toEqual({ cancelled: true });
+    expect(schedules.cancel).toHaveBeenCalledWith('schedule', message);
+    await expect(
+      runDiscordTool(context, 'discord_schedule_create', {
+        at: '2026-01-02T12:00:00',
+        mode: 'agent',
+        content: 'Check in',
+      }),
+    ).rejects.toThrow();
+    vi.useRealTimers();
+  });
+
   it('sends and validates native Discord component payloads', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
@@ -235,6 +278,25 @@ describe('Discord tools', () => {
     await expect(
       run('discord_search_messages', { query: 'FAQ' }),
     ).rejects.toThrow('search is not ready');
+  });
+
+  it('reads the latest history for scheduled agent tasks', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(metadata))
+      .mockResolvedValueOnce(Response.json([]));
+    vi.stubGlobal('fetch', fetchMock);
+    await runDiscordTool(
+      {
+        guildId: guild,
+        currentChannel: target,
+        triggeringMessage: trigger,
+        scheduled: true,
+      },
+      'discord_recent_messages',
+      {},
+    );
+    expect(String(fetchMock.mock.calls[1]?.[0])).not.toContain('before=');
   });
 
   it('loads messages around a message and rejects conflicting cursors', async () => {
