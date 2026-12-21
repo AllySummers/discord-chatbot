@@ -1,17 +1,21 @@
 import { Lifecycle } from 'agents/lifecycle';
 import { Scheduler, type Schedule } from 'agents/schedules';
 import { DurableObject } from 'cloudflare:workers';
+import * as z from 'zod';
 import type { Env } from './env';
+import { allowedChannel } from './policy';
+import { conversationFor } from './routing';
 
-export interface ScheduledTask {
-  guildId: string;
-  channelId: string;
-  creatorId: string;
-  sourceMessageId: string;
-  callId: string;
-  mode: 'message' | 'agent';
-  content: string;
-}
+const scheduledTask = z.object({
+  guildId: z.string(),
+  channelId: z.string(),
+  creatorId: z.string(),
+  sourceMessageId: z.string(),
+  callId: z.string(),
+  mode: z.enum(['message', 'agent']),
+  content: z.string().min(1).max(1800),
+});
+export type ScheduledTask = z.infer<typeof scheduledTask>;
 
 /** A separate scheduler per channel avoids sharing the conversation's alarm. */
 export class ChannelScheduler extends DurableObject<Env> {
@@ -21,9 +25,12 @@ export class ChannelScheduler extends DurableObject<Env> {
         payload: ScheduledTask,
         schedule: Schedule<ScheduledTask>,
       ) => {
-        await this.env.CONVERSATIONS.getByName(
-          `${payload.guildId}:${payload.channelId}`,
-        ).receiveScheduledTask(payload, schedule.id, schedule.time);
+        const conversation = await conversationFor(this.env, payload);
+        await conversation.receiveScheduledTask(
+          payload,
+          schedule.id,
+          schedule.time,
+        );
       },
     },
   });
@@ -33,7 +40,7 @@ export class ChannelScheduler extends DurableObject<Env> {
     await this.lifecycle.start();
     const date = new Date(at);
     if (
-      task.guildId !== this.env.DISCORD_GUILD_ID ||
+      !allowedChannel(this.env, task.guildId, task.channelId) ||
       !Number.isFinite(date.getTime()) ||
       date.getTime() <= Date.now() ||
       date.getTime() > Date.now() + 366 * 86_400_000
@@ -51,13 +58,26 @@ export class ChannelScheduler extends DurableObject<Env> {
 
   public async list() {
     await this.lifecycle.start();
-    return this.scheduler.list();
+    return (await this.scheduler.list()).map(({ id, time, payload }) => {
+      const { creatorId, mode, content } = scheduledTask.parse(payload);
+      return {
+        id,
+        at: new Date(time * 1000).toISOString(),
+        creatorId,
+        mode,
+        preview: content.slice(0, 300),
+        truncated: content.length > 300,
+      };
+    });
   }
 
   public async cancel(id: string, userId: string) {
     await this.lifecycle.start();
     const schedule = await this.scheduler.get(id);
-    if (!schedule || (schedule.payload as ScheduledTask).creatorId !== userId) {
+    if (
+      !schedule ||
+      scheduledTask.parse(schedule.payload).creatorId !== userId
+    ) {
       return false;
     }
     return this.scheduler.cancel(id);

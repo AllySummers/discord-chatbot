@@ -1,4 +1,8 @@
-import { discord, triggerTypingIndicator } from '@discordkit/client';
+import {
+  discord,
+  getCurrentUser,
+  triggerTypingIndicator,
+} from '@discordkit/client';
 
 export class DiscordToolError extends Error {
   public override name = 'DiscordToolError';
@@ -10,6 +14,7 @@ export class DiscordToolError extends Error {
  */
 export class Discord {
   public readonly typing = triggerTypingIndicator;
+  public readonly currentUser = getCurrentUser;
   constructor(token: string) {
     if (!token) {
       throw new Error('Discord bot token is not configured.');

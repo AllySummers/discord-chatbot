@@ -1,98 +1,56 @@
-import Anthropic from '@anthropic-ai/sdk';
 import { Hono } from 'hono';
-import { bodyLimit } from 'hono/body-limit';
 import type { Env } from './env';
+import { modelConfigured } from './model';
+import { channelIds, snowflake } from './policy';
 
 const app = new Hono<{ Bindings: Env }>();
 
 app.get('/health', (c) => c.json({ status: 'ok' }));
 
-app.post('/webhooks/anthropic', bodyLimit({ maxSize: 16_384 }), async (c) => {
-  const key = c.env.ANTHROPIC_WEBHOOK_SIGNING_KEY;
-  if (!key) {
-    return c.text('Not configured', 503);
-  }
-  const client = new Anthropic({ apiKey: c.env.ANTHROPIC_API_KEY });
-  const body = await c.req.text();
-  let event: Anthropic.Beta.Webhooks.BetaWebhookEvent;
-  try {
-    event = client.beta.webhooks.unwrap(body, { headers: c.req.header(), key });
-  } catch {
-    return c.text('Invalid webhook', 400);
-  }
-  if (event?.type !== 'event' || !event.data?.type) {
-    return c.text('Invalid webhook', 400);
-  }
-  const { data } = event;
-  switch (data.type) {
-    case 'session.status_idled':
-    case 'session.status_terminated':
-    case 'session.budget_reached':
-    case 'session.deleted':
-      break;
-    default:
-      return c.body(null, 204);
-  }
-  const sessionId = data.session_id ?? data.id;
-  if (typeof sessionId !== 'string' || !sessionId) {
-    return c.text('Invalid session', 400);
-  }
-  try {
-    const route = c.env.SESSION_ROUTES.getByName(`session:${sessionId}`);
-    const channel = await route.channel();
-    if (channel) {
-      const handled = await c.env.CONVERSATIONS.getByName(
-        channel,
-      ).onSessionEvent(sessionId, data.type === 'session.deleted');
-      if (!handled) {
-        return c.text('Retry later', 503);
-      }
-      if (data.type === 'session.deleted') {
-        await route.clear();
-      }
-    }
-  } catch {
-    console.error('cma: webhook dispatch failed');
-    return c.text('Unavailable', 503);
-  }
-  return c.body(null, 204);
-});
-
-const configuredSecret = (value: string | undefined): value is string =>
-  typeof value === 'string' && value.length >= 32;
-
-const validSecrets = (env: Env): boolean =>
-  configuredSecret(env.GATEWAY_ADMIN_SECRET) &&
-  !!env.DISCORD_BOT_TOKEN &&
-  env.GATEWAY_ADMIN_SECRET !== env.DISCORD_BOT_TOKEN;
-
 app.post('/admin/gateway/:action', async (c) => {
-  if (!validSecrets(c.env)) {
+  const { env } = c;
+  const secret = env.GATEWAY_ADMIN_SECRET;
+  if (
+    !secret ||
+    secret.length < 32 ||
+    !env.DISCORD_BOT_TOKEN ||
+    secret === env.DISCORD_BOT_TOKEN
+  ) {
     return c.text('Not configured', 503);
   }
-  if (
-    c.req.header('authorization') !== `Bearer ${c.env.GATEWAY_ADMIN_SECRET}`
-  ) {
+  if (c.req.header('authorization') !== `Bearer ${secret}`) {
     return c.text('Unauthorized', 401);
   }
-  const gateway = c.env.DISCORD_GATEWAY.get(
-    c.env.DISCORD_GATEWAY.idFromName('default'),
-  );
+  const gateway = env.DISCORD_GATEWAY.getByName('default');
   switch (c.req.param('action')) {
     case 'status':
       return c.json(await gateway.status());
     case 'stop':
       return c.json(await gateway.stop());
     case 'start': {
-      if (!c.env.DISCORD_APPLICATION_ID || !c.env.DISCORD_GUILD_ID) {
+      const allowed = channelIds(env.DISCORD_CHANNEL_IDS);
+      if (
+        !snowflake(env.DISCORD_APPLICATION_ID) ||
+        !snowflake(env.DISCORD_GUILD_ID) ||
+        (env.DISCORD_OWNER_ID && !snowflake(env.DISCORD_OWNER_ID)) ||
+        !allowed.length ||
+        !allowed.every((id) => snowflake(id)) ||
+        ![
+          ...channelIds(env.DISCORD_SHARED_CHANNEL_IDS),
+          ...channelIds(env.DISCORD_AMBIENT_CHANNEL_IDS),
+        ].every((id) => allowed.includes(id)) ||
+        !env.LOADER ||
+        !modelConfigured(env)
+      ) {
         return c.text('Not configured', 503);
       }
-      const result = await gateway.start();
-      return c.json(result);
+      return c.json(await gateway.start());
     }
     default:
       return c.notFound();
   }
 });
+
+app.onError(() => new Response('Gateway unavailable', { status: 503 }));
 
 export default app;

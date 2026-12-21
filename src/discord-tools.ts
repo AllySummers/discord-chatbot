@@ -1,5 +1,5 @@
-import type Anthropic from '@anthropic-ai/sdk';
 import {
+  ChannelType,
   createMessage,
   createReaction,
   deleteMessage,
@@ -13,18 +13,18 @@ import {
   listActiveGuildThreads,
   listPublicArchivedThreads,
   searchGuildMessages,
+  type Channel,
   type Message,
 } from '@discordkit/client';
+import { jsonSchema, tool as aiTool, type JSONSchema7, type ToolSet } from 'ai';
 import * as z from 'zod';
-// oxlint-disable-next-line import/extensions -- provisioning runs TypeScript directly
 import {
   buildComponents,
   componentsSchema,
   modalsSchema,
   type StoredModal,
-} from './components.ts';
-// oxlint-disable-next-line import/extensions -- native Node runs provisioning directly
-import { DiscordToolError } from './discordkit-rest.ts';
+} from './components';
+import { DiscordToolError, type Discord } from './discordkit-rest';
 import type { ScheduledTask } from './scheduling';
 
 const snowflake = /^\d{17,20}$/;
@@ -69,6 +69,10 @@ const emoji = z
 interface ToolContext {
   guildId: string;
   currentChannel: string;
+  readableChannels: string[];
+  allowedChannels: string[];
+  ensureActive: () => void;
+  discord: Discord;
   triggeringMessage: string;
   botId?: string;
   callId?: string;
@@ -108,11 +112,58 @@ const tool = <Schema extends z.ZodObject>(definition: {
   },
 });
 
+// Operators must additionally attest to a shared audience. Reject even a
+// single explicit denial of VIEW_CHANNEL or READ_MESSAGE_HISTORY.
+const publicText = (entry: Channel, guildId: string) =>
+  entry.type === ChannelType.GUILD_TEXT &&
+  entry.guildId === guildId &&
+  entry.permissionOverwrites?.every(
+    ({ deny }) =>
+      // oxlint-disable-next-line eslint/no-bitwise -- Discord permission flags
+      /^\d+$/.test(deny) && (BigInt(deny) & (1024n | 65_536n)) === 0n,
+  ) === true;
+
+export const verifyChannel = async (
+  guildId: string,
+  channelId: string,
+  allowed: string[],
+) => {
+  if (!allowed.includes(channelId)) {
+    throw new DiscordToolError('Channel outside configured scope.');
+  }
+  const metadata = await getChannel({ channel: channelId });
+  if (metadata.id === channelId) {
+    if (publicText(metadata, guildId)) {
+      return metadata;
+    }
+    if (
+      metadata.type === ChannelType.PUBLIC_THREAD &&
+      metadata.guildId === guildId &&
+      metadata.parentId &&
+      allowed.includes(metadata.parentId)
+    ) {
+      const parent = await getChannel({ channel: metadata.parentId });
+      if (parent.id === metadata.parentId && publicText(parent, guildId)) {
+        return metadata;
+      }
+    }
+  }
+  throw new DiscordToolError(
+    'Not an authorised guild text channel or public thread.',
+  );
+};
+
 const resolveChannel = async (
   context: ToolContext,
   channelInput?: string,
   message?: string,
 ) => {
+  for (const value of [channelInput, message]) {
+    const link = value && discordLink.exec(value);
+    if (link && link[1] !== context.guildId) {
+      throw new DiscordToolError('Links must be in this server.');
+    }
+  }
   let channelId =
     channelInput === undefined
       ? context.currentChannel
@@ -133,43 +184,59 @@ const resolveChannel = async (
     }
     messageId = link?.at(3) ?? message;
   }
-  const metadata = await getChannel({ channel: channelId });
-  const guildId = 'guildId' in metadata ? (metadata.guildId ?? '@me') : '@me';
-  return { channelId, messageId, metadata, guildId };
+  if (!context.readableChannels.includes(channelId)) {
+    throw new DiscordToolError('Channel outside the configured read scope.');
+  }
+  const metadata = await verifyChannel(
+    context.guildId,
+    channelId,
+    context.allowedChannels,
+  );
+  return { channelId, messageId, metadata, guildId: context.guildId };
 };
 
 const summarizeMessage = (
   entry: Message,
   guildId: string,
   channelId: string,
-) => ({
-  id: entry.id,
-  author: entry.author.globalName ?? entry.author.username,
-  author_id: entry.author.id,
-  text: entry.content.slice(0, 1800),
-  truncated: entry.content.length > 1800,
-  reply_to: entry.messageReference?.messageId ?? null,
-  attachments: (entry.attachments ?? [])
-    .slice(0, 10)
-    .map(({ filename, contentType, size, url }) => ({
-      filename,
-      content_type: contentType,
-      size,
-      url,
-    })),
-  embeds: (entry.embeds ?? [])
-    .slice(0, 5)
-    .map(({ title, description, url }) => ({
+) => {
+  if (
+    entry.channelId !== channelId ||
+    ('guildId' in entry && entry.guildId !== guildId)
+  ) {
+    throw new DiscordToolError(
+      'Discord returned a message outside the requested channel.',
+    );
+  }
+  return {
+    id: entry.id,
+    author: entry.author.globalName ?? entry.author.username,
+    author_id: entry.author.id,
+    text: entry.content.slice(0, 1800),
+    truncated: entry.content.length > 1800,
+    reply_to:
+      entry.messageReference?.channelId === channelId
+        ? entry.messageReference.messageId
+        : null,
+    attachments: (entry.attachments ?? [])
+      .slice(0, 10)
+      .map(({ filename, contentType, size }) => ({
+        filename,
+        content_type: contentType,
+        size,
+        unavailable: true,
+      })),
+    embeds: (entry.embeds ?? []).slice(0, 5).map(({ title, description }) => ({
       title,
       description: description?.slice(0, 1000),
-      url,
     })),
-  reactions: (entry.reactions ?? [])
-    .slice(0, 10)
-    .map((reaction) => ({ emoji: reaction.emoji, count: reaction.count })),
-  timestamp: entry.timestamp,
-  url: `https://discord.com/channels/${guildId}/${channelId}/${entry.id}`,
-});
+    reactions: (entry.reactions ?? [])
+      .slice(0, 10)
+      .map((reaction) => ({ emoji: reaction.emoji, count: reaction.count })),
+    timestamp: entry.timestamp,
+    url: `https://discord.com/channels/${guildId}/${channelId}/${entry.id}`,
+  };
+};
 
 const nonceForCall = async (callId: string) =>
   Array.from(
@@ -197,6 +264,15 @@ const checkOwnedMessage = async (context: ToolContext, message: string) => {
 };
 
 const tools = {
+  discord_start_typing: tool({
+    description:
+      'Show a short typing indicator in this channel. Call once when you decide to reply.',
+    schema: z.strictObject({}),
+    execute: async (context) => {
+      await context.discord.typing({ channel: context.currentChannel });
+      return { started: true };
+    },
+  }),
   discord_schedule_create: tool({
     description:
       'Schedule a one-time action in this channel. Use an ISO 8601 date and time with explicit UTC offset. Message mode posts the exact text; agent mode asks the agent to perform a task at that time. Default to Australia/Sydney when no time zone is specified, using the offset on the scheduled date. Always state the scheduled time and time zone.',
@@ -290,6 +366,7 @@ const tools = {
           'V2 messages use text display components instead of content.',
         );
       }
+      context.ensureActive();
       const sent = await createMessage({
         channel: context.currentChannel,
         body: {
@@ -320,6 +397,7 @@ const tools = {
     execute: async (_context, args) => {
       const response = await fetch(
         `https://api.memegen.link/templates?filter=${encodeURIComponent(args.query)}`,
+        { redirect: 'error', signal: AbortSignal.timeout(5000) },
       );
       if (!response.ok) {
         throw new DiscordToolError(
@@ -361,6 +439,7 @@ const tools = {
     execute: async (_context, args) => {
       const response = await fetch(
         `https://api.memegen.link/templates/${encodeURIComponent(args.template_id)}`,
+        { redirect: 'error', signal: AbortSignal.timeout(5000) },
       );
       if (!response.ok) {
         throw new DiscordToolError(
@@ -389,6 +468,8 @@ const tools = {
     execute: async (context, args) => {
       const response = await fetch('https://api.memegen.link/images', {
         method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           template_id: args.template_id,
@@ -415,14 +496,19 @@ const tools = {
       }
       const imageUrl = new URL(result.url);
       if (
-        imageUrl.protocol !== 'https:' ||
-        imageUrl.hostname !== 'api.memegen.link'
+        imageUrl.origin !== 'https://api.memegen.link' ||
+        imageUrl.username ||
+        imageUrl.password
       ) {
         throw new DiscordToolError(
           'Meme API returned an unexpected image URL.',
         );
       }
-      const imageResponse = await fetch(imageUrl);
+      context.ensureActive();
+      const imageResponse = await fetch(imageUrl, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      });
       const imageType = imageResponse.headers
         .get('content-type')
         ?.split(';')[0];
@@ -437,6 +523,10 @@ const tools = {
           'Generated meme image is empty or too large to attach.',
         );
       }
+      const nonce = context.callId
+        ? await nonceForCall(context.callId)
+        : undefined;
+      context.ensureActive();
       const sent = await createMessage({
         channel: context.currentChannel,
         body: {
@@ -447,10 +537,7 @@ const tools = {
           files: [
             { filename: 'meme.png', content: image, contentType: imageType },
           ],
-          ...(context.callId && {
-            nonce: await nonceForCall(context.callId),
-            enforceNonce: true,
-          }),
+          ...(nonce && { nonce, enforceNonce: true }),
           ...(args.reply_to && {
             messageReference: {
               messageId: args.reply_to,
@@ -485,6 +572,7 @@ const tools = {
           'V2 messages use text display components instead of content.',
         );
       }
+      context.ensureActive();
       await editMessage({
         ...request,
         body: {
@@ -503,13 +591,15 @@ const tools = {
     schema: z.strictObject({ owned_message: messageIdSchema }),
     write: true,
     execute: async (context, args) => {
-      await deleteMessage(await checkOwnedMessage(context, args.owned_message));
+      const request = await checkOwnedMessage(context, args.owned_message);
+      context.ensureActive();
+      await deleteMessage(request);
       return { message_id: args.owned_message };
     },
   }),
   discord_get_message: tool({
     description:
-      'Read one message from a text channel the bot can access. Prefer a message link if supplied.',
+      'Read one message in an authorised channel. Prefer a message link if supplied.',
     schema: z.strictObject({
       channel,
       message: z
@@ -538,7 +628,7 @@ const tools = {
   }),
   discord_recent_messages: tool({
     description:
-      'Read messages from a channel the bot can access, newest first. Optionally navigate before, after, or around a message ID. Use only when needed for the request.',
+      'Read messages in an authorised channel, newest first. Optionally navigate before, after, or around a message ID. Use only when needed for the request.',
     schema: z.strictObject({
       channel,
       limit,
@@ -573,12 +663,16 @@ const tools = {
     },
   }),
   discord_list_channels: tool({
-    description:
-      'List channels in the current server that the bot can view, optionally filtering by name.',
+    description: 'List authorised text channels, optionally filtering by name.',
     schema: z.strictObject({ query: z.string().max(100).optional() }),
     execute: async (context, args) => {
       const channels = await getGuildChannels({ guild: context.guildId });
       return channels
+        .filter(
+          (entry) =>
+            context.readableChannels.includes(entry.id) &&
+            publicText(entry, context.guildId),
+        )
         .filter(
           (entry) =>
             !args.query ||
@@ -589,14 +683,13 @@ const tools = {
           id: entry.id,
           name: entry.name,
           type: entry.type,
-          parent_id: 'parentId' in entry ? entry.parentId : null,
           topic: entry.topic ?? null,
         }));
     },
   }),
   discord_search_messages: tool({
     description:
-      'Search messages in the current server. Use history around a result to read its context.',
+      'Search the current or a specified authorised channel. Use history around a result to read its context.',
     schema: z.strictObject({
       query: z.string().min(1).max(1024),
       channel_id: messageIdSchema.optional(),
@@ -604,12 +697,13 @@ const tools = {
       limit,
     }),
     execute: async (context, args) => {
+      const { channelId } = await resolveChannel(context, args.channel_id);
       const result = await searchGuildMessages({
         guild: context.guildId,
         params: {
           content: args.query,
           limit: args.limit,
-          ...(args.channel_id && { channelId: [args.channel_id] }),
+          channelId: [channelId],
           ...(args.author_id && { authorId: [args.author_id] }),
         },
       });
@@ -618,46 +712,41 @@ const tools = {
           'Discord search is not ready; try again later.',
         );
       }
-      return {
-        total_results: result.totalResults,
-        messages: result.messages
-          .flat()
-          .map((entry) =>
-            summarizeMessage(entry, context.guildId, entry.channelId),
-          ),
-      };
+      const messages = result.messages
+        .flat()
+        .filter((entry) => entry.channelId === channelId)
+        .slice(0, args.limit)
+        .map((entry) => summarizeMessage(entry, context.guildId, channelId));
+      return { messages, returned: messages.length };
     },
   }),
   discord_list_threads: tool({
     description:
-      'List active threads in the server, or archived public threads in a specified channel.',
+      'List authorised active or archived public threads under an authorised text channel (default: current).',
     schema: z.strictObject({
       channel,
       archived: z.boolean().default(false),
       limit,
     }),
     execute: async (context, args) => {
-      if (args.archived) {
-        const resolved = await resolveChannel(context, args.channel);
-        const result = await listPublicArchivedThreads({
-          channel: resolved.channelId,
-          params: { limit: args.limit },
-        });
-        return {
-          threads: result.threads.map((entry) => ({
-            id: entry.id,
-            name: entry.name,
-            parent_id: entry.parentId,
-          })),
-          has_more: result.hasMore,
-        };
+      const resolved = await resolveChannel(context, args.channel);
+      if (resolved.metadata.type !== ChannelType.GUILD_TEXT) {
+        throw new DiscordToolError(
+          'Specify an authorised parent text channel.',
+        );
       }
-      const result = await listActiveGuildThreads({ guild: context.guildId });
-      const resolved = args.channel
-        ? await resolveChannel(context, args.channel)
-        : undefined;
+      const result = args.archived
+        ? await listPublicArchivedThreads({
+            channel: resolved.channelId,
+            params: { limit: args.limit },
+          })
+        : await listActiveGuildThreads({ guild: context.guildId });
       const threads = result.threads.filter(
-        (entry) => !resolved || entry.parentId === resolved.channelId,
+        (entry) =>
+          entry.parentId === resolved.channelId &&
+          entry.type === ChannelType.PUBLIC_THREAD &&
+          entry.guildId === context.guildId &&
+          context.readableChannels.includes(entry.id),
       );
       return {
         threads: threads.slice(0, args.limit).map((entry) => ({
@@ -665,13 +754,11 @@ const tools = {
           name: entry.name,
           parent_id: entry.parentId,
         })),
-        has_more: threads.length > args.limit,
       };
     },
   }),
   discord_get_channel: tool({
-    description:
-      'Read the name and topic of a text channel the bot can access.',
+    description: 'Read the name and topic of an authorised channel.',
     schema: z.strictObject({ channel }),
     execute: async (context, args) => {
       const resolved = await resolveChannel(context, args.channel);
@@ -684,18 +771,32 @@ const tools = {
   }),
   discord_list_pins: tool({
     description:
-      'Read pinned messages in a text channel the bot can access, newest pin first.',
+      'Read pinned messages in an authorised channel, newest pin first.',
     schema: z.strictObject({ channel, limit }),
     execute: async (context, args) => {
       const resolved = await resolveChannel(context, args.channel);
       // The endpoint returns an object, despite the current package return type.
-      const pins = (await getChannelPins({
-        channel: resolved.channelId,
-        params: { limit: args.limit },
-      })) as unknown as {
-        items: Array<{ message: Message }>;
-        hasMore: boolean;
-      };
+      const pins = z
+        .object({
+          items: z.array(
+            z.object({
+              message: z.custom<Message>(
+                (value) =>
+                  !!value &&
+                  typeof value === 'object' &&
+                  'channelId' in value &&
+                  value.channelId === resolved.channelId,
+              ),
+            }),
+          ),
+          hasMore: z.boolean(),
+        })
+        .parse(
+          await getChannelPins({
+            channel: resolved.channelId,
+            params: { limit: args.limit },
+          }),
+        );
       return {
         messages: pins.items.map(({ message }) =>
           summarizeMessage(message, resolved.guildId, resolved.channelId),
@@ -741,40 +842,38 @@ const findTool = (name: string) =>
 
 export const isDiscordWrite = (name: string) => findTool(name)?.write === true;
 
-export const discordTools: Anthropic.Beta.Agents.BetaManagedAgentsCustomToolParams[] =
-  [
-    ...Object.entries(tools).map(
-      ([
+export interface DiscordCall {
+  name: string;
+  input: unknown;
+  call: string;
+  signal?: AbortSignal;
+}
+
+export const discordTools = (
+  execute: (call: DiscordCall) => Promise<unknown>,
+): ToolSet =>
+  Object.fromEntries(
+    Object.entries(tools).map(([name, { description, schema }]) => {
+      // Advertise the input, not transformed emoji/defaults. runDiscordTool parses once.
+      const input = z.toJSONSchema(schema, { io: 'input', target: 'draft-07' });
+      delete input.$schema;
+      return [
         name,
-        { description, schema },
-      ]): Anthropic.Beta.Agents.BetaManagedAgentsCustomToolParams => {
-        const inputSchema = z.toJSONSchema(schema, {
-          io: 'input',
-          target: 'draft-07',
-        });
-        delete inputSchema.$schema;
-        return {
-          type: 'custom',
-          name,
+        aiTool({
           description,
-          input_schema: inputSchema,
-          permission_policy: { type: 'always_allow' },
-        };
-      },
-    ),
-    {
-      type: 'custom',
-      name: 'discord_start_typing',
-      description:
-        'Show a typing indicator in the current channel while preparing a message. Call once when you decide to write a reply. It stops when the turn ends.',
-      input_schema: {
-        type: 'object',
-        properties: {},
-        additionalProperties: false,
-      },
-      permission_policy: { type: 'always_allow' },
-    },
-  ];
+          // Zod's general return type also allows older drafts with boolean exclusiveMaximum.
+          inputSchema: jsonSchema(input as JSONSchema7),
+          execute: (args, options) =>
+            execute({
+              name,
+              input: args,
+              call: options.toolCallId,
+              signal: options.abortSignal,
+            }),
+        }),
+      ];
+    }),
+  );
 
 export const runDiscordTool = async (
   context: ToolContext,

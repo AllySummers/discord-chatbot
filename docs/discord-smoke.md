@@ -1,11 +1,12 @@
-# Discord checks
+# Future manual checks (not run)
 
-Use synthetic, non-sensitive messages in the configured server. Make sure the bot has the Message Content intent and permission to view, read, send, and react in the selected channels.
+Use a separate disposable Worker, bot and test guild with synthetic messages. Confirm account limits and provider logging before spending money. Do not start a second Gateway for the same bot.
 
-1. Confirm `/health` responds and `/admin/gateway/status` reports `ready`. Admin endpoints require the configured bearer secret.
-2. Mention the bot in a channel and in a thread, and check that it shows typing and replies in each place. For threads, check View Channel and Send Messages in Threads permissions; private threads additionally require membership or Manage Threads. Reply to it without a ping and check that the follow-up works. Ask it to react without sending text, and check that no message is posted.
-3. In an ambient-enabled channel, send a short burst and check that the bot participates only when it has something useful to add. The agent may remain silent. Verify that bot and webhook messages are ignored. Check explicitly addressed messages in another channel the bot can access.
-4. To verify shared memory, explicitly ask the bot to remember a synthetic fact, check recall from a fresh session, then ask it to correct and forget the fact. The memory is shared across channels; deleting a memory does not remove it from old session histories.
-5. Check recovery after an approved restart and record what actually happened. Gateway resume is best effort, as described in [gateway.md](gateway.md).
-
-Keep existing Workers, Durable Object storage, and managed memory unless the user explicitly approves their removal.
+1. Confirm `/health`, admin rejection without a bearer token, and no agent, webhook or submission routes. Start the new Gateway and check `/admin/gateway/status` for `ready`. Check the application ID, Message Content intent and channel permissions if not ready.
+2. Mention and reply without pinging. Try reaction-only and silent turns, explicit-only channels, ambient bursts and cooldown. Verify no automatic final text, no role/everyone pings and no processing of bots, webhooks, DMs, private threads or unlisted channels.
+3. Check a public thread and its parent separately. Try a foreign guild link, unlisted channel, pins, archived threads, search and channel discovery. Verify current-only reads first, then a deliberately shared same-audience set. Verify no restricted results or counts.
+4. Exercise edits/deletes of owned and other messages, components, V2, select, modal submitter and expiry. Verify duplicate interactions don't duplicate work and attachment metadata isn't represented as file contents. Check MemeGen with public captions only.
+5. With two requesters queued, check reply targets, schedule creation, creator-only cancellation, exact message vs agent wake-up, no scheduled pings and handoff dedupe. Inspect pending/running and terminal submissions across an authorised restart, including an interrupted write. Never assume a failed send didn't happen.
+6. Check `remember`, correction and `forget` using a synthetic note. Verify memory block isolation, not just whether the model can quote its transcript. Check that unaddressed, quoted and scheduled commands cannot write the block.
+7. Verify the Computer 0.11.6 peer override in isolation. Confirm the model accepts all schemas including `exec`; run a small calculation, check workspace persistence, read-only script access and denied networking. Review inference cost, compaction and storage growth.
+8. Cancel outstanding actions, allow accepted turns to settle, then stop the experimental Gateway. See [gateway.md](gateway.md) for recovery limits.

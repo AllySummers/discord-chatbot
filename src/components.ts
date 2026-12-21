@@ -2,8 +2,7 @@ import { createComponentBuilder, ModalBuilder } from '@discordjs/builders';
 import type { createMessage } from '@discordkit/client';
 import type { APIModalInteractionResponseCallbackData } from 'discord-api-types/v10';
 import * as z from 'zod';
-// oxlint-disable-next-line import/extensions -- provisioning runs TypeScript directly
-import { DiscordToolError } from './discordkit-rest.ts';
+import { DiscordToolError } from './discordkit-rest';
 
 // Builders validate Discord's native component structures. Descriptions give the
 // agent the API shape without reproducing Discord's entire schema here.
@@ -58,7 +57,7 @@ export const buildComponents = async (
     try {
       const built = new ModalBuilder({
         title: modal.title,
-        custom_id: `cma:${modal.button_id}`,
+        custom_id: `bot:${modal.button_id}`,
         components: modal.components as never,
       }).toJSON();
       pending.set(modal.button_id, built);
@@ -103,11 +102,11 @@ export const buildComponents = async (
           );
         }
         const key = crypto.randomUUID();
-        result.custom_id = `cma:m:${key}`;
+        result.custom_id = `bot:m:${key}`;
         registered.push({ id: key, modal });
         pending.delete(id);
       } else {
-        result.custom_id = `cma:${id}`;
+        result.custom_id = `bot:${id}`;
       }
     }
     return result;
@@ -127,7 +126,7 @@ export const buildComponents = async (
       );
     }
     // Discordkit's ActionRow type incorrectly expects a select object, not an array.
-    return payload as unknown as NonNullable<
+    return payload as NonNullable<
       Parameters<typeof createMessage>[0]['body']['components']
     >;
   } catch (error) {

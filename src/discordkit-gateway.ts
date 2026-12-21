@@ -5,12 +5,15 @@ import {
 import { GatewayConnection } from '@discordkit/gateway';
 import { DurableObject } from 'cloudflare:workers';
 import * as z from 'zod';
+import { Discord } from './discordkit-rest';
 import type { Env } from './env';
 import {
+  allowedChannel,
   parseGatewayInteraction,
   parseGatewayMessage,
   parseModalSubmission,
 } from './policy';
+import { conversationFor } from './routing';
 
 const gatewayInfo = z.object({
   url: z.url().refine((value) => new URL(value).protocol === 'wss:'),
@@ -77,6 +80,13 @@ export class DiscordkitGateway extends DurableObject<Env> {
     }
     this.starting = true;
     try {
+      const discord = new Discord(this.env.DISCORD_BOT_TOKEN);
+      const bot = await discord.currentUser();
+      if (bot.id !== this.env.DISCORD_APPLICATION_ID || !bot.bot) {
+        await this.stop();
+        console.error('discord-gateway: bot identity mismatch');
+        return;
+      }
       const response = await fetch('https://discord.com/api/v10/gateway/bot', {
         headers: {
           Authorization: `Bot ${this.env.DISCORD_BOT_TOKEN}`,
@@ -146,7 +156,14 @@ export class DiscordkitGateway extends DurableObject<Env> {
           { type: `GATEWAY_${event.type}`, data: event.data },
           this.env,
         );
-        if (submission) {
+        if (
+          submission &&
+          allowedChannel(
+            this.env,
+            submission.message.guildId,
+            submission.message.channelId,
+          )
+        ) {
           this.ctx.waitUntil(this.handleModalSubmission(submission));
           return;
         }
@@ -154,7 +171,14 @@ export class DiscordkitGateway extends DurableObject<Env> {
           { type: `GATEWAY_${event.type}`, data: event.data },
           this.env,
         );
-        if (interaction) {
+        if (
+          interaction &&
+          allowedChannel(
+            this.env,
+            interaction.message.guildId,
+            interaction.message.channelId,
+          )
+        ) {
           this.ctx.waitUntil(this.handleInteraction(interaction));
           return;
         }
@@ -162,7 +186,10 @@ export class DiscordkitGateway extends DurableObject<Env> {
           { type: `GATEWAY_${event.type}`, data: event.data },
           this.env,
         );
-        if (message) {
+        if (
+          message &&
+          allowedChannel(this.env, message.guildId, message.channelId)
+        ) {
           this.ctx.waitUntil(this.deliver(message));
         }
       });
@@ -197,9 +224,11 @@ export class DiscordkitGateway extends DurableObject<Env> {
         component: string;
       };
       if (action.component.startsWith('m:')) {
-        const modal = await this.env.CONVERSATIONS.getByName(
-          `${interaction.message.guildId}:${interaction.message.channelId}`,
-        ).openModal(
+        const conversation = await conversationFor(
+          this.env,
+          interaction.message,
+        );
+        const modal = await conversation.openModal(
           action.component.slice(2),
           interaction.message.author.id,
           interaction.message.interactionMessageId ?? '',
@@ -235,9 +264,11 @@ export class DiscordkitGateway extends DurableObject<Env> {
     submission: NonNullable<ReturnType<typeof parseModalSubmission>>,
   ): Promise<void> {
     try {
-      const source = await this.env.CONVERSATIONS.getByName(
-        `${submission.message.guildId}:${submission.message.channelId}`,
-      ).modalSubmission(submission.submission, submission.message.author.id);
+      const conversation = await conversationFor(this.env, submission.message);
+      const source = await conversation.modalSubmission(
+        submission.submission,
+        submission.message.author.id,
+      );
       if (!source) {
         throw new Error('Unknown modal submission');
       }
@@ -274,9 +305,9 @@ export class DiscordkitGateway extends DurableObject<Env> {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         // oxlint-disable-next-line eslint/no-await-in-loop -- retry a failed handoff
-        await this.env.CONVERSATIONS.getByName(
-          `${message.guildId}:${message.channelId}`,
-        ).receiveGatewayMessage(message);
+        const conversation = await conversationFor(this.env, message);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- retry a failed handoff
+        await conversation.receiveGatewayMessage(message);
         return;
       } catch {
         console.error('discord-gateway: message handoff failed', {

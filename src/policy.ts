@@ -28,8 +28,21 @@ export const channelIds = (value = '') =>
     .map((id) => id.trim())
     .filter(Boolean);
 
-const snowflake = (value: unknown): value is string =>
+export const snowflake = (value: unknown): value is string =>
   typeof value === 'string' && /^\d{17,20}$/.test(value);
+
+export const allowedChannel = (env: Env, guildId: string, channelId: string) =>
+  snowflake(guildId) &&
+  guildId === env.DISCORD_GUILD_ID &&
+  snowflake(channelId) &&
+  channelIds(env.DISCORD_CHANNEL_IDS).includes(channelId);
+
+export const readableChannels = (env: Env, current: string) => {
+  const shared = channelIds(env.DISCORD_SHARED_CHANNEL_IDS);
+  return shared.includes(current)
+    ? shared.filter((id) => allowedChannel(env, env.DISCORD_GUILD_ID, id))
+    : [current];
+};
 
 const gatewayAuthor = z.object({
   id: z.unknown().optional(),
@@ -53,7 +66,6 @@ const gatewayMessage = z.object({
       z.object({
         id: z.string(),
         filename: z.string(),
-        url: z.string(),
         size: z.number(),
         content_type: z.string().optional(),
       }),
@@ -94,7 +106,7 @@ export interface ChannelMessage {
   attachments?: Array<{
     id: string;
     filename: string;
-    url: string;
+    unavailable: boolean;
     size: number;
     content_type?: string;
   }>;
@@ -164,7 +176,11 @@ export const parseGatewayMessage = (
       ),
     },
     text,
-    attachments: data.attachments,
+    attachments: data.attachments?.slice(0, 10).map((file) => ({
+      ...file,
+      filename: file.filename.slice(0, 256),
+      unavailable: true,
+    })),
     timestamp: clipped(data.timestamp, 40),
     mentions: mentions.slice(0, 20),
     reply: localReply
@@ -199,6 +215,7 @@ export const parseGatewayInteraction = (
           username: z.string().optional(),
           global_name: z.string().nullish(),
           bot: z.boolean().optional(),
+          system: z.boolean().optional(),
         }),
       }),
       message: z.object({
@@ -207,7 +224,7 @@ export const parseGatewayInteraction = (
         author: z.object({ id: z.string() }),
       }),
       data: z.object({
-        custom_id: z.string().startsWith('cma:').max(100),
+        custom_id: z.string().startsWith('bot:').max(100),
         component_type: z.union([
           z.literal(2),
           z.literal(3),
@@ -230,6 +247,8 @@ export const parseGatewayInteraction = (
     d.application_id !== env.DISCORD_APPLICATION_ID ||
     d.message.author.id !== env.DISCORD_APPLICATION_ID ||
     d.member.user.bot ||
+    d.member.user.system ||
+    d.member.user.id === env.DISCORD_APPLICATION_ID ||
     ![d.id, d.guild_id, d.channel_id, d.message.id, d.member.user.id].every(
       (id) => snowflake(id),
     )
@@ -286,12 +305,26 @@ export const parseModalSubmission = (
           username: z.string().optional(),
           global_name: z.string().nullish(),
           bot: z.boolean().optional(),
+          system: z.boolean().optional(),
         }),
       }),
       data: z.object({
-        custom_id: z.string().regex(/^cma:s:[0-9a-f-]{36}$/),
+        custom_id: z.string().regex(/^bot:s:[0-9a-f-]{36}$/),
         components: z.array(z.unknown()).max(10),
-        resolved: z.unknown().optional(),
+        resolved: z
+          .object({
+            attachments: z
+              .record(
+                z.string(),
+                z.object({
+                  filename: z.string(),
+                  size: z.number(),
+                  content_type: z.string().optional(),
+                }),
+              )
+              .optional(),
+          })
+          .optional(),
       }),
     }),
   });
@@ -304,6 +337,8 @@ export const parseModalSubmission = (
     d.guild_id !== env.DISCORD_GUILD_ID ||
     d.application_id !== env.DISCORD_APPLICATION_ID ||
     d.member.user.bot ||
+    d.member.user.system ||
+    d.member.user.id === env.DISCORD_APPLICATION_ID ||
     ![d.id, d.guild_id, d.channel_id, d.member.user.id].every((id) =>
       snowflake(id),
     )
@@ -312,7 +347,7 @@ export const parseModalSubmission = (
   }
   const input = JSON.stringify({
     modal_submission: d.data.components,
-    resolved: d.data.resolved,
+    unavailable_attachments: d.data.resolved?.attachments,
   });
   if (input.length > 16_000) {
     return;

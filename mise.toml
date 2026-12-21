@@ -28,13 +28,12 @@ description = "Deploy the disposable Worker, or validate with --dry-run"
 usage = 'flag "--dry-run" help="Validate without deploying"'
 env.DISCORD_APPLICATION_ID = { required = true }
 env.DISCORD_GUILD_ID = { required = true }
+env.DISCORD_CHANNEL_IDS = { required = true }
 run = '''
 {% if usage.dry_run %}
 cf deploy --dry-run
 {% else %}
-mise run provision
-env -u CMA_AGENT_ID -u CMA_AGENT_REVISION -u CMA_ENVIRONMENT_ID -u CMA_MEMORY_STORE_ID \
-  mise exec -- cf deploy --secrets-file .env.deploy
+cf deploy --secrets-file .env.deploy
 {% endif %}
 '''
 

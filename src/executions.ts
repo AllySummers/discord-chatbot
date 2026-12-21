@@ -1,0 +1,177 @@
+import * as z from 'zod';
+import { describeDiscordRestError } from './discord-rest';
+import {
+  isDiscordWrite,
+  runDiscordTool,
+  type DiscordCall,
+} from './discord-tools';
+import { Discord, DiscordToolError } from './discordkit-rest';
+import type { Env } from './env';
+import { channelIds, readableChannels, snowflake } from './policy';
+
+const id = z.string().refine(snowflake);
+export const turnMetadata = z.object({
+  eventId: z.string().min(1),
+  guildId: id,
+  channelId: id,
+  requesterId: id,
+  triggeringMessage: id,
+  interactionMessageId: id.optional(),
+  scheduled: z.boolean(),
+  memoryRequest: z.boolean(),
+  deadline: z.int(),
+});
+export type DiscordTurn = z.infer<typeof turnMetadata>;
+
+/** Only application side effects live here. Think owns the queue and transcript. */
+export class Executions {
+  private writes = Promise.resolve();
+  private readonly discord: Discord;
+
+  constructor(
+    private readonly storage: DurableObjectStorage,
+    private readonly env: Env,
+  ) {
+    this.discord = new Discord(env.DISCORD_BOT_TOKEN);
+    storage.sql.exec(`CREATE TABLE IF NOT EXISTS discord_calls (
+      event TEXT NOT NULL, call TEXT NOT NULL, name TEXT NOT NULL,
+      is_write INTEGER NOT NULL, result TEXT, created INTEGER NOT NULL,
+      PRIMARY KEY (event, call)
+    )`);
+    storage.sql.exec(`CREATE TABLE IF NOT EXISTS participation (
+      id INTEGER PRIMARY KEY, last_write INTEGER NOT NULL
+    )`);
+  }
+
+  public lastWrite() {
+    return this.storage.sql
+      .exec<{ last_write: number }>(
+        'SELECT last_write FROM participation WHERE id = 1',
+      )
+      .toArray()[0]?.last_write;
+  }
+
+  public async run(
+    turn: DiscordTurn,
+    { name, input, call, signal }: DiscordCall,
+    recovering = false,
+  ): Promise<unknown> {
+    const { eventId, guildId, channelId } = turn;
+    const { sql } = this.storage;
+    const write = isDiscordWrite(name);
+    if (!call || call.length > 512) {
+      throw new Error('Invalid tool call ID.');
+    }
+    // No await between checking quotas and reserving a call. Sibling tool
+    // executions can overlap; a NULL result is never permission to retry.
+    const [previous] = sql
+      .exec<{ name: string; result: string | null }>(
+        'SELECT name, result FROM discord_calls WHERE event = ? AND call = ?',
+        eventId,
+        call,
+      )
+      .toArray();
+    if (previous) {
+      if (previous.name !== name || !previous.result) {
+        throw new Error(
+          'Previous call has an unknown outcome. Do not repeat it.',
+        );
+      }
+      return JSON.parse(previous.result);
+    }
+    const budget = sql
+      .exec<{ calls: number; writes: number }>(
+        'SELECT count(*) AS calls, total(is_write) AS writes FROM discord_calls WHERE event = ?',
+        eventId,
+      )
+      .one();
+    if (budget.calls >= 10 || (write && budget.writes >= 3)) {
+      throw new Error('Discord tool budget exhausted.');
+    }
+    if (write && recovering && budget.writes) {
+      throw new Error(
+        'No new writes after recovering a turn with prior writes.',
+      );
+    }
+    sql.exec(
+      'INSERT INTO discord_calls VALUES (?, ?, ?, ?, NULL, ?)',
+      eventId,
+      call,
+      name,
+      Number(write),
+      Date.now(),
+    );
+
+    const lock = write ? Promise.withResolvers<undefined>() : undefined;
+    if (lock) {
+      const pending = this.writes;
+      this.writes = lock.promise;
+      await pending;
+    }
+    try {
+      let result: unknown;
+      try {
+        const ensureActive = () => {
+          if (signal?.aborted || Date.now() >= turn.deadline) {
+            throw new DiscordToolError('Turn expired.');
+          }
+        };
+        ensureActive();
+        result = await runDiscordTool(
+          {
+            discord: this.discord,
+            ensureActive,
+            allowedChannels: channelIds(this.env.DISCORD_CHANNEL_IDS),
+            guildId,
+            currentChannel: channelId,
+            readableChannels: readableChannels(this.env, channelId),
+            botId: this.env.DISCORD_APPLICATION_ID,
+            userId: turn.requesterId,
+            triggeringMessage: turn.triggeringMessage,
+            scheduled: turn.scheduled,
+            callId: `${eventId}:${call}`,
+            saveModal: (key, modal) => this.storage.put(`modal:${key}`, modal),
+            ...(name.startsWith('discord_schedule_') && {
+              schedules: this.env.SCHEDULES.getByName(
+                `${guildId}:${channelId}`,
+              ),
+            }),
+          },
+          name,
+          input,
+        );
+        if (write) {
+          sql.exec(
+            'INSERT OR REPLACE INTO participation VALUES (1, ?)',
+            Date.now(),
+          );
+        }
+      } catch (error) {
+        console.warn('discord: tool failed', { name });
+        result = {
+          error:
+            error instanceof DiscordToolError
+              ? error.message
+              : (describeDiscordRestError(error) ??
+                'Call failed or outcome unknown. Do not repeat.'),
+        };
+      }
+      const json = JSON.stringify(result);
+      const bounded =
+        json && json.length <= 100_000
+          ? json
+          : JSON.stringify({
+              error: 'Result unavailable or too large. Do not repeat writes.',
+            });
+      sql.exec(
+        'UPDATE discord_calls SET result = ? WHERE event = ? AND call = ?',
+        bounded,
+        eventId,
+        call,
+      );
+      return JSON.parse(bounded);
+    } finally {
+      lock?.resolve(undefined);
+    }
+  }
+}
