@@ -45,6 +45,8 @@ export default defineConfig({
       CMA_ENVIRONMENT_ID: bindings.text(process.env.CMA_ENVIRONMENT_ID ?? ''),
       CMA_MEMORY_STORE_ID: bindings.text(process.env.CMA_MEMORY_STORE_ID ?? ''),
       DISCORD_BOT_TOKEN: bindings.secret(),
+      IGDB_CLIENT_ID: bindings.secret(),
+      IGDB_CLIENT_SECRET: bindings.secret(),
       GATEWAY_ADMIN_SECRET: bindings.secret(),
       DISCORD_APPLICATION_ID: bindings.text(
         process.env.DISCORD_APPLICATION_ID ?? '',

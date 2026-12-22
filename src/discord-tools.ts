@@ -25,6 +25,7 @@ import {
 } from './components.ts';
 // oxlint-disable-next-line import/extensions -- native Node runs provisioning directly
 import { DiscordToolError } from './discordkit-rest.ts';
+import { searchIgdbGames } from './igdb';
 import type { ScheduledTask } from './scheduling';
 
 const snowflake = /^\d{17,20}$/;
@@ -80,6 +81,8 @@ interface ToolContext {
   };
   userId?: string;
   scheduled?: boolean;
+  igdbClientId?: string;
+  igdbClientSecret?: string;
 }
 
 const messageIdSchema = z.string().regex(snowflake);
@@ -197,6 +200,35 @@ const checkOwnedMessage = async (context: ToolContext, message: string) => {
 };
 
 const tools = {
+  igdb_search_games: tool({
+    description:
+      'Search IGDB for video games by title or phrase. Returns release date, rating, genres, platforms, summary, and cover metadata when available.',
+    schema: z.strictObject({
+      query: z
+        .string()
+        .trim()
+        .min(1)
+        .max(120)
+        .describe('Game title or search phrase.'),
+      limit: z.int().min(1).max(10).default(5),
+    }),
+    execute: async (context, args) => {
+      try {
+        return await searchIgdbGames(
+          {
+            clientId: context.igdbClientId ?? '',
+            clientSecret: context.igdbClientSecret ?? '',
+          },
+          args.query,
+          args.limit,
+        );
+      } catch (error) {
+        throw new DiscordToolError(
+          error instanceof Error ? error.message : 'IGDB search failed.',
+        );
+      }
+    },
+  }),
   discord_schedule_create: tool({
     description:
       'Schedule a one-time action in this channel. Use an ISO 8601 date and time with explicit UTC offset. Message mode posts the exact text; agent mode asks the agent to perform a task at that time. Default to Australia/Sydney when no time zone is specified, using the offset on the scheduled date. Always state the scheduled time and time zone.',

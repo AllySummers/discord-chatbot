@@ -14,6 +14,8 @@ export interface Env {
   CMA_ENVIRONMENT_ID: string;
   CMA_MEMORY_STORE_ID: string;
   DISCORD_BOT_TOKEN: string;
+  IGDB_CLIENT_ID?: string;
+  IGDB_CLIENT_SECRET?: string;
   GATEWAY_ADMIN_SECRET: string;
   DISCORD_APPLICATION_ID: string;
   DISCORD_GUILD_ID: string;

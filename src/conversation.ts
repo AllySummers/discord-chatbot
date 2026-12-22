@@ -756,6 +756,8 @@ export class Conversation extends DurableObject<Env> {
                         {
                           guildId: this.env.DISCORD_GUILD_ID,
                           botId: this.env.DISCORD_APPLICATION_ID,
+                          igdbClientId: this.env.IGDB_CLIENT_ID,
+                          igdbClientSecret: this.env.IGDB_CLIENT_SECRET,
                           currentChannel: job.channel_id,
                           triggeringMessage: job.trigger_message ?? job.id,
                           callId: call.id,
