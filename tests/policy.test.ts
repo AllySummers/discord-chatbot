@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  memoryCommand,
   parseGatewayMessage,
   parseGatewayInteraction,
   parseModalSubmission,
@@ -77,6 +78,34 @@ describe('Discord ingress policy', () => {
     expect(modal?.message.interaction?.modal_submission).toEqual([
       { value: 'yes' },
     ]);
+  });
+
+  it('accepts memory commands only after a leading mention or in a reply to the bot', () => {
+    const message = (text: string, replyAuthor: string | null = null) => ({
+      id: '100000000000000003',
+      guildId: guild,
+      channelId: channel,
+      author: { id: user, name: 'user' },
+      text,
+      timestamp: '',
+      mentions: [bot],
+      reply: {
+        id: '100000000000000006',
+        authorId: replyAuthor,
+        text: '',
+      },
+      explicit: true,
+    });
+    expect(memoryCommand(message(`<@${bot}> remember the picnic`), bot)).toBe(
+      true,
+    );
+    expect(memoryCommand(message('forget the picnic', bot), bot)).toBe(true);
+    expect(memoryCommand(message(`remember the picnic <@${bot}>`), bot)).toBe(
+      false,
+    );
+    expect(
+      memoryCommand(message(`remember the picnic <@${bot}>`, user), bot),
+    ).toBe(false);
   });
 
   it('retains image-only message attachments', () => {

@@ -20,6 +20,7 @@ import { modelFor } from './model';
 import {
   allowedChannel,
   channelIds,
+  memoryCommand,
   snowflake,
   type ChannelMessage,
 } from './policy';
@@ -442,9 +443,6 @@ export class Conversation extends Think<Env> {
     message: ChannelMessage,
     triggeringMessage: string,
   ): DiscordTurn {
-    const command = message.text
-      .trim()
-      .replace(new RegExp(`^<@!?${this.env.DISCORD_APPLICATION_ID}>\\s*`), '');
     return turnMetadata.parse({
       eventId: message.id,
       guildId: message.guildId,
@@ -456,11 +454,7 @@ export class Conversation extends Think<Env> {
       }),
       scheduled: !!message.scheduled,
       deadline: Date.now() + MAX_RUN_MS,
-      memoryRequest:
-        message.explicit &&
-        !message.scheduled &&
-        !message.interactionMessageId &&
-        /^(?:remember|forget|correct memory|update memory)\s+\S/i.test(command),
+      memoryRequest: memoryCommand(message, this.env.DISCORD_APPLICATION_ID),
     });
   }
 

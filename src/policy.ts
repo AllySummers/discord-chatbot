@@ -108,6 +108,24 @@ export interface ChannelMessage {
   scheduled?: { scheduleId: string; dueAt: string; mode: 'message' | 'agent' };
 }
 
+/**
+ * The command must follow a leading bot mention or start a verified reply to
+ * the bot.
+ */
+export const memoryCommand = (message: ChannelMessage, bot: string) => {
+  if (!message.explicit || message.scheduled || message.interactionMessageId) {
+    return false;
+  }
+  const text = message.text.trim();
+  const mention = new RegExp(`^<@!?${bot}>\\s*`).exec(text)?.[0];
+  if (!mention && message.reply?.authorId !== bot) {
+    return false;
+  }
+  return /^(?:remember|forget|correct memory|update memory)\s+\S/i.test(
+    text.slice(mention?.length ?? 0),
+  );
+};
+
 export const parseGatewayMessage = (
   event: unknown,
   env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
