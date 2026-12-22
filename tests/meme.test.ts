@@ -26,6 +26,24 @@ const context = () => {
   };
 };
 
+const channelLookup = /\/channels\/\d+$/;
+const channel = (deny = '0') =>
+  Response.json({
+    id: '100000000000000002',
+    type: 0,
+    guild_id: '100000000000000001',
+    permission_overwrites: [
+      { id: '100000000000000001', type: 0, allow: '0', deny },
+    ],
+  });
+const posts = (fetchMock: ReturnType<typeof vi.fn<typeof fetch>>) =>
+  fetchMock.mock.calls
+    .filter(
+      ([url, init]) =>
+        init?.method === 'POST' && String(url).endsWith('/messages'),
+    )
+    .map(([, init]) => init);
+
 describe('meme image uploads', () => {
   afterEach(() => {
     discord.clearSession();
@@ -45,6 +63,9 @@ describe('meme image uploads', () => {
             headers: { 'content-type': 'image/jpeg' },
           });
         }
+        if (channelLookup.test(url)) {
+          return channel();
+        }
         return Response.json({ id: '100000000000000004' });
       });
     vi.stubGlobal('fetch', fetchMock);
@@ -53,16 +74,17 @@ describe('meme image uploads', () => {
       text: ['hello'],
       extension: 'jpg',
     });
-    const request = fetchMock.mock.calls[2]?.[1];
-    const form = request?.body as FormData;
+    const form = posts(fetchMock)[0]?.body as FormData;
     expect((form.get('files[0]') as File).name).toBe('meme.jpg');
   });
 
   it('sends replies with stable nonces and suppresses scheduled mentions', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockImplementation(async () =>
-        Response.json({ id: '100000000000000004' }),
+      .mockImplementation(async (input) =>
+        channelLookup.test(String(input))
+          ? channel()
+          : Response.json({ id: '100000000000000004' }),
       );
     vi.stubGlobal('fetch', fetchMock);
     const reply = { content: 'hello', reply_to: '100000000000000003' };
@@ -72,8 +94,9 @@ describe('meme image uploads', () => {
       'discord_send_message',
       reply,
     );
-    const first = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string);
-    const second = JSON.parse(fetchMock.mock.calls[1]?.[1]?.body as string);
+    const [first, second] = posts(fetchMock).map((init) =>
+      JSON.parse(init?.body as string),
+    );
     expect(first.allowed_mentions).toEqual({
       parse: ['users'],
       replied_user: false,
@@ -112,5 +135,16 @@ describe('meme image uploads', () => {
     ).rejects.toThrow('too large');
     expect(cancel).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks channel access before writing', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => channel('1024'));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      runDiscordTool(context(), 'discord_send_message', { content: 'hello' }),
+    ).rejects.toThrow('Not an authorised');
+    expect(posts(fetchMock)).toEqual([]);
   });
 });

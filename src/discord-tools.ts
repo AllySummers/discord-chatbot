@@ -153,6 +153,15 @@ export const verifyChannel = async (
   );
 };
 
+// Recheck before each write so a denial added mid-turn stops the post. This
+// cannot detect a widened audience; that remains an operator check.
+const verifyCurrent = (context: ToolContext) =>
+  verifyChannel(
+    context.guildId,
+    context.currentChannel,
+    context.allowedChannels,
+  );
+
 const resolveChannel = async (
   context: ToolContext,
   channelInput?: string,
@@ -254,6 +263,7 @@ const sendMessage = async (
   replyTo?: string,
 ) => {
   const nonce = await nonceForCall(context.callId);
+  await verifyCurrent(context);
   context.ensureActive();
   const messageBody = {
     ...body,
@@ -270,6 +280,7 @@ const sendMessage = async (
 };
 
 const checkOwnedMessage = async (context: ToolContext, message: string) => {
+  await verifyCurrent(context);
   const request = { channel: context.currentChannel, message };
   const existing = await getChannelMessage(request);
   if (
@@ -813,6 +824,8 @@ const tools = {
     write: true,
     execute: async (context, args) => {
       const target = args.target_message ?? context.triggeringMessage;
+      await verifyCurrent(context);
+      context.ensureActive();
       await createReaction({
         channel: context.currentChannel,
         message: target,
@@ -828,6 +841,8 @@ const tools = {
     write: true,
     execute: async (context, args) => {
       const target = args.target_message ?? context.triggeringMessage;
+      await verifyCurrent(context);
+      context.ensureActive();
       await deleteOwnReaction({
         channel: context.currentChannel,
         message: target,
