@@ -195,34 +195,47 @@ export class Conversation extends Think<Env> {
     });
   }
 
-  public async openModal(
+  public openModal(
     id: string,
     userId: string,
     sourceMessageId: string,
-  ): Promise<StoredModal | undefined> {
-    const modal = await this.ctx.storage.get<StoredModal>(`modal:${id}`);
-    if (!modal || !snowflake(userId) || !snowflake(sourceMessageId)) {
+  ): StoredModal | undefined {
+    const { sql } = this.ctx.storage;
+    const now = Date.now();
+    sql.exec('DELETE FROM modals WHERE expires <= ?', now);
+    const [row] = sql
+      .exec<{ data: string }>('SELECT data FROM modals WHERE id = ?', `m:${id}`)
+      .toArray();
+    if (!row || !snowflake(userId) || !snowflake(sourceMessageId)) {
       return undefined;
     }
+    const modal: StoredModal = JSON.parse(row.data);
     const submission = crypto.randomUUID();
-    await this.ctx.storage.put(`modal-submission:${submission}`, {
-      userId,
-      sourceMessageId,
-      action: modal.custom_id.slice(4),
-      expires: Date.now() + MAX_RUN_MS,
-    });
+    sql.exec(
+      'INSERT INTO modals VALUES (?, NULL, ?, ?)',
+      `s:${submission}`,
+      JSON.stringify({
+        userId,
+        sourceMessageId,
+        action: modal.custom_id.slice(4),
+      }),
+      now + MAX_RUN_MS,
+    );
     return { ...modal, custom_id: `bot:s:${submission}` };
   }
 
-  public async modalSubmission(id: string, userId: string) {
-    const key = `modal-submission:${id}`;
-    const value = await this.ctx.storage.get<{
-      userId: string;
-      sourceMessageId: string;
-      action: string;
-      expires: number;
-    }>(key);
-    if (!value || value.userId !== userId || value.expires <= Date.now()) {
+  public modalSubmission(id: string, userId: string) {
+    const [row] = this.ctx.storage.sql
+      .exec<{ data: string }>(
+        'SELECT data FROM modals WHERE id = ? AND expires > ?',
+        `s:${id}`,
+        Date.now(),
+      )
+      .toArray();
+    const value:
+      | { userId: string; sourceMessageId: string; action: string }
+      | undefined = row && JSON.parse(row.data);
+    if (value?.userId !== userId) {
       return;
     }
     return { sourceMessageId: value.sourceMessageId, action: value.action };
@@ -411,6 +424,7 @@ export class Conversation extends Think<Env> {
         "DELETE FROM discord_calls WHERE created < ? AND NOT (event LIKE 'schedule:%' AND call = 'fixed')",
         now - 7 * DAY,
       );
+      sql.exec('DELETE FROM modals WHERE expires <= ?', now);
       this.lastAdmissionCleanup = now;
     }
     sql.exec(

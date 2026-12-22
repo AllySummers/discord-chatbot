@@ -167,4 +167,31 @@ describe('Discord execution receipts', () => {
     expect(run).toHaveBeenCalledTimes(3);
     db.close();
   });
+
+  it('drops modal definitions only when the write was confirmed not to happen', async () => {
+    const { db, executions } = setup();
+    const failing =
+      (status: number): DiscordCall['definition']['run'] =>
+      async (context) => {
+        await context.saveModal(String(status), { title: 't' } as never);
+        throw new DiscordAPIError(
+          new URL('https://discord.com/api/v10/channels/1/messages'),
+          new Response(null, { status }),
+          undefined,
+        );
+      };
+    for (const status of [429, 502]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- sequential writes
+      await executions.run(turn, {
+        name: 'send',
+        input: {},
+        call: String(status),
+        definition: { write: true, run: failing(status) },
+      });
+    }
+    expect(db.prepare('SELECT id FROM modals').all()).toEqual([
+      { id: 'm:502' },
+    ]);
+    db.close();
+  });
 });

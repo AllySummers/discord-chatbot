@@ -7,6 +7,8 @@ import type { Env } from './env';
 import { channelIds, readableChannels, snowflake } from './policy';
 import type { ScheduledTask } from './scheduling';
 
+// Buttons on older messages stop opening their modal after this.
+const MODAL_DEFINITION_MS = 30 * 86_400_000;
 const id = z.string().refine(snowflake);
 export const turnMetadata = z.object({
   eventId: z.string().min(1),
@@ -40,6 +42,14 @@ export class Executions {
       is_write INTEGER NOT NULL, result TEXT, created INTEGER NOT NULL,
       PRIMARY KEY (event, call)
     )`);
+    // Modal definitions (`m:`) and openings (`s:`); expired rows are cleaned hourly.
+    storage.sql.exec(`CREATE TABLE IF NOT EXISTS modals (
+      id TEXT PRIMARY KEY, call TEXT, data TEXT NOT NULL, expires INTEGER NOT NULL
+    )`);
+    storage.sql.exec(
+      'CREATE INDEX IF NOT EXISTS modals_expires ON modals(expires)',
+    );
+    storage.sql.exec('CREATE INDEX IF NOT EXISTS modals_call ON modals(call)');
     storage.sql.exec(`CREATE TABLE IF NOT EXISTS participation (
       id INTEGER PRIMARY KEY, last_write INTEGER NOT NULL
     )`);
@@ -142,7 +152,15 @@ export class Executions {
           triggeringMessage: turn.triggeringMessage,
           scheduled: turn.scheduled,
           callId: `${eventId}:${call}`,
-          saveModal: (key, modal) => this.storage.put(`modal:${key}`, modal),
+          saveModal: async (key, modal) => {
+            sql.exec(
+              'INSERT INTO modals VALUES (?, ?, ?, ?)',
+              `m:${key}`,
+              `${eventId}:${call}`,
+              JSON.stringify(modal),
+              Date.now() + MODAL_DEFINITION_MS,
+            );
+          },
           schedules: this.schedules,
         };
         result = await definition.run(context, input);
@@ -154,15 +172,18 @@ export class Executions {
         }
       } catch (error) {
         console.warn('discord: tool failed', { name });
+        // Discord answered 4xx, so nothing was written and the same call may run again.
+        const rejected = error instanceof DiscordAPIError && error.status < 500;
+        if (rejected || error instanceof DiscordToolError) {
+          sql.exec('DELETE FROM modals WHERE call = ?', `${eventId}:${call}`);
+        }
         result = {
           error:
             error instanceof DiscordToolError
               ? error.message
               : (describeDiscordRestError(error) ??
                 'Call failed or outcome unknown. Do not repeat.'),
-          // Discord answered 4xx, so nothing was written and the same call may run again.
-          ...(error instanceof DiscordAPIError &&
-            error.status < 500 && { retryable: true }),
+          ...(rejected && { retryable: true }),
         };
       }
       const json = JSON.stringify(result);
