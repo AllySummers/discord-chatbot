@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { discord } from '@discordkit/client';
+import { discord, DiscordAPIError } from '@discordkit/client';
 import type { DiscordCall } from '../src/discord-tools';
 import type { Env } from '../src/env';
 import { Executions, type DiscordTurn } from '../src/executions';
@@ -130,6 +130,40 @@ describe('Discord execution receipts', () => {
         definition: { write: true, run },
       }),
     ).rejects.toThrow('budget exhausted');
+    expect(run).toHaveBeenCalledTimes(3);
+    db.close();
+  });
+
+  it('retries a confirmed rejection but never an uncertain failure', async () => {
+    const { db, executions } = setup();
+    const failure = (status: number) =>
+      new DiscordAPIError(
+        new URL('https://discord.com/api/v10/channels/1/messages'),
+        new Response(null, { status }),
+        undefined,
+      );
+    const run = vi
+      .fn<DiscordCall['definition']['run']>()
+      .mockRejectedValueOnce(failure(429))
+      .mockResolvedValueOnce({ message_id: 'sent' })
+      .mockRejectedValueOnce(failure(502));
+    const call = (id: string): DiscordCall => ({
+      name: 'send',
+      input: {},
+      call: id,
+      definition: { write: true, run },
+    });
+    await expect(executions.run(turn, call('fixed'))).resolves.toMatchObject({
+      retryable: true,
+    });
+    await expect(executions.run(turn, call('fixed'))).resolves.toEqual({
+      message_id: 'sent',
+    });
+    const uncertain = await executions.run(turn, call('other'));
+    expect(uncertain).not.toHaveProperty('retryable');
+    await expect(executions.run(turn, call('other'))).resolves.toEqual(
+      uncertain,
+    );
     expect(run).toHaveBeenCalledTimes(3);
     db.close();
   });

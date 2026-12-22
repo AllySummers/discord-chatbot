@@ -1,3 +1,4 @@
+import { DiscordAPIError } from '@discordkit/client';
 import * as z from 'zod';
 import { describeDiscordRestError } from './discord-rest';
 import type { ToolContext, DiscordCall } from './discord-tools';
@@ -78,7 +79,10 @@ export class Executions {
           'Previous call has an unknown outcome. Do not repeat it.',
         );
       }
-      return JSON.parse(previous.result);
+      const saved = JSON.parse(previous.result);
+      if (saved?.retryable !== true) {
+        return saved;
+      }
     }
     const budget = sql
       .exec<{ calls: number; writes: number }>(
@@ -86,7 +90,8 @@ export class Executions {
         eventId,
       )
       .one();
-    if (budget.calls >= 10 || (write && budget.writes >= 3)) {
+    // A retry reuses its reserved row, so it does not count against the budget again.
+    if (!previous && (budget.calls >= 10 || (write && budget.writes >= 3))) {
       throw new Error('Discord tool budget exhausted.');
     }
     if (write && recovering && budget.writes) {
@@ -94,14 +99,22 @@ export class Executions {
         'No new writes after recovering a turn with prior writes.',
       );
     }
-    sql.exec(
-      'INSERT INTO discord_calls VALUES (?, ?, ?, ?, NULL, ?)',
-      eventId,
-      call,
-      name,
-      Number(write),
-      Date.now(),
-    );
+    if (previous) {
+      sql.exec(
+        'UPDATE discord_calls SET result = NULL WHERE event = ? AND call = ?',
+        eventId,
+        call,
+      );
+    } else {
+      sql.exec(
+        'INSERT INTO discord_calls VALUES (?, ?, ?, ?, NULL, ?)',
+        eventId,
+        call,
+        name,
+        Number(write),
+        Date.now(),
+      );
+    }
 
     const lock = write ? Promise.withResolvers<undefined>() : undefined;
     if (lock) {
@@ -147,6 +160,9 @@ export class Executions {
               ? error.message
               : (describeDiscordRestError(error) ??
                 'Call failed or outcome unknown. Do not repeat.'),
+          // Discord answered 4xx, so nothing was written and the same call may run again.
+          ...(error instanceof DiscordAPIError &&
+            error.status < 500 && { retryable: true }),
         };
       }
       const json = JSON.stringify(result);
