@@ -1,11 +1,9 @@
 import type { Conversation } from './conversation';
 import type { DiscordkitGateway } from './discordkit-gateway';
-import type { ChannelScheduler } from './scheduling';
 
 export interface Env {
   DISCORD_GATEWAY: DurableObjectNamespace<DiscordkitGateway>;
   CONVERSATIONS: DurableObjectNamespace<Conversation>;
-  SCHEDULES: DurableObjectNamespace<ChannelScheduler>;
   AI: Ai;
   LOADER: WorkerLoader;
   MODEL_ID: string;

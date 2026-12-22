@@ -1,13 +1,10 @@
 import * as z from 'zod';
 import { describeDiscordRestError } from './discord-rest';
-import {
-  isDiscordWrite,
-  runDiscordTool,
-  type DiscordCall,
-} from './discord-tools';
-import { Discord, DiscordToolError } from './discordkit-rest';
+import type { ToolContext, DiscordCall } from './discord-tools';
+import { configureDiscord, DiscordToolError } from './discordkit-rest';
 import type { Env } from './env';
 import { channelIds, readableChannels, snowflake } from './policy';
+import type { ScheduledTask } from './scheduling';
 
 const id = z.string().refine(snowflake);
 export const turnMetadata = z.object({
@@ -26,13 +23,17 @@ export type DiscordTurn = z.infer<typeof turnMetadata>;
 /** Only application side effects live here. Think owns the queue and transcript. */
 export class Executions {
   private writes = Promise.resolve();
-  private readonly discord: Discord;
 
   constructor(
     private readonly storage: DurableObjectStorage,
     private readonly env: Env,
+    private readonly schedules: {
+      create: (task: ScheduledTask, at: string) => Promise<unknown>;
+      list: () => Promise<unknown>;
+      cancel: (id: string, userId: string) => Promise<boolean>;
+    },
   ) {
-    this.discord = new Discord(env.DISCORD_BOT_TOKEN);
+    configureDiscord(env.DISCORD_BOT_TOKEN);
     storage.sql.exec(`CREATE TABLE IF NOT EXISTS discord_calls (
       event TEXT NOT NULL, call TEXT NOT NULL, name TEXT NOT NULL,
       is_write INTEGER NOT NULL, result TEXT, created INTEGER NOT NULL,
@@ -53,12 +54,12 @@ export class Executions {
 
   public async run(
     turn: DiscordTurn,
-    { name, input, call, signal }: DiscordCall,
+    { name, input, call, signal, definition }: DiscordCall,
     recovering = false,
   ): Promise<unknown> {
     const { eventId, guildId, channelId } = turn;
     const { sql } = this.storage;
-    const write = isDiscordWrite(name);
+    const write = definition.write === true;
     if (!call || call.length > 512) {
       throw new Error('Invalid tool call ID.');
     }
@@ -117,29 +118,21 @@ export class Executions {
           }
         };
         ensureActive();
-        result = await runDiscordTool(
-          {
-            discord: this.discord,
-            ensureActive,
-            allowedChannels: channelIds(this.env.DISCORD_CHANNEL_IDS),
-            guildId,
-            currentChannel: channelId,
-            readableChannels: readableChannels(this.env, channelId),
-            botId: this.env.DISCORD_APPLICATION_ID,
-            userId: turn.requesterId,
-            triggeringMessage: turn.triggeringMessage,
-            scheduled: turn.scheduled,
-            callId: `${eventId}:${call}`,
-            saveModal: (key, modal) => this.storage.put(`modal:${key}`, modal),
-            ...(name.startsWith('discord_schedule_') && {
-              schedules: this.env.SCHEDULES.getByName(
-                `${guildId}:${channelId}`,
-              ),
-            }),
-          },
-          name,
-          input,
-        );
+        const context: ToolContext = {
+          ensureActive,
+          allowedChannels: channelIds(this.env.DISCORD_CHANNEL_IDS),
+          guildId,
+          currentChannel: channelId,
+          readableChannels: readableChannels(this.env, channelId),
+          botId: this.env.DISCORD_APPLICATION_ID,
+          userId: turn.requesterId,
+          triggeringMessage: turn.triggeringMessage,
+          scheduled: turn.scheduled,
+          callId: `${eventId}:${call}`,
+          saveModal: (key, modal) => this.storage.put(`modal:${key}`, modal),
+          schedules: this.schedules,
+        };
+        result = await definition.run(context, input);
         if (write) {
           sql.exec(
             'INSERT OR REPLACE INTO participation VALUES (1, ?)',

@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createMessage, discord } from '@discordkit/client';
+import {
+  createMessage,
+  discord,
+  triggerTypingIndicator,
+} from '@discordkit/client';
 import { GatewayConnection } from '@discordkit/gateway';
-import { Discord } from '../src/discordkit-rest';
+import { configureDiscord } from '../src/discordkit-rest';
 
 class Socket {
   public static instances: Socket[] = [];
@@ -106,10 +110,10 @@ describe('Discordkit integration', () => {
       .fn<typeof fetch>()
       .mockImplementation(async () => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);
-    const client = new Discord('first');
-    expect(() => new Discord('second')).toThrow('different Discord token');
-    await client.typing({ channel: '123456789012345678' });
-    await client.typing({ channel: '123456789012345678' });
+    configureDiscord('first');
+    expect(() => configureDiscord('second')).toThrow('different Discord token');
+    await triggerTypingIndicator({ channel: '123456789012345678' });
+    await triggerTypingIndicator({ channel: '123456789012345678' });
     expect(
       fetchMock.mock.calls.map(
         ([, request]) =>

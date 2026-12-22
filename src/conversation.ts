@@ -3,18 +3,17 @@ import { CodemodeBackend } from '@cloudflare/computer/backends/codemode';
 import {
   Think,
   type Session,
-  type StepContext,
-  type ThinkSubmissionInspection,
   type ToolCallContext,
   type TurnContext,
 } from '@cloudflare/think';
 import type { ContextConfig } from 'agents/context';
+import type { Schedule } from 'agents/schedules';
 import { createCompactFunction } from 'agents/sessions';
 import { generateText } from 'ai';
 // oxlint-disable-next-line import/extensions -- Vite raw asset
 import prompt from '../prompts/agent.md?raw';
 import type { StoredModal } from './components';
-import { discordTools, verifyChannel } from './discord-tools';
+import { discordTools, fixedMessageCall, verifyChannel } from './discord-tools';
 import type { Env } from './env';
 import { Executions, turnMetadata, type DiscordTurn } from './executions';
 import { modelFor } from './model';
@@ -24,7 +23,7 @@ import {
   snowflake,
   type ChannelMessage,
 } from './policy';
-import type { ScheduledTask } from './scheduling';
+import { scheduledTask, type ScheduledTask } from './scheduling';
 
 const MINUTE = 60_000;
 const DAY = 1440 * MINUTE;
@@ -61,13 +60,24 @@ export class Conversation extends Think<Env> {
       }),
     ],
   });
-  private readonly executions = new Executions(this.ctx.storage, this.env);
+  private lastAdmissionCleanup = 0;
+  private readonly executions = new Executions(this.ctx.storage, this.env, {
+    create: (task, at) => this.createSchedule(task, at),
+    list: () => this.listChannelSchedules(),
+    cancel: (id, userId) => this.cancelChannelSchedule(id, userId),
+  });
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS admissions (
       id TEXT PRIMARY KEY, kind TEXT NOT NULL, received_at INTEGER NOT NULL
     )`);
+    ctx.storage.sql.exec(
+      'CREATE INDEX IF NOT EXISTS admissions_kind_time ON admissions(kind, received_at)',
+    );
+    ctx.storage.sql.exec(
+      'CREATE INDEX IF NOT EXISTS admissions_time ON admissions(received_at)',
+    );
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS recent_messages (
       id TEXT PRIMARY KEY, received_at INTEGER NOT NULL, message TEXT NOT NULL
     )`);
@@ -163,11 +173,7 @@ export class Conversation extends Think<Env> {
     if (timeout <= 0) {
       throw new Error('Expired Discord turn.');
     }
-    return { maxSteps: 10, maxOutputTokens: 2048, maxRetries: 0, timeout };
-  }
-
-  public override async beforeStep() {
-    await this.running();
+    return { maxOutputTokens: 2048, maxRetries: 0, timeout };
   }
 
   public override async beforeToolCall(ctx: ToolCallContext) {
@@ -186,29 +192,6 @@ export class Conversation extends Think<Env> {
       const recovering = this.activeTurn?.trigger.startsWith('recovery-');
       return this.executions.run(turn, call, recovering);
     });
-  }
-
-  public override onStepEnd({ usage }: StepContext) {
-    console.info('think: usage', {
-      trigger: this.activeTurn?.trigger,
-      input: usage?.inputTokens,
-      output: usage?.outputTokens,
-    });
-  }
-
-  public override onChatError() {
-    return this.activeTurn ? 'Discord turn failed.' : 'Think operation failed.';
-  }
-
-  protected override onSubmissionStatus({ status }: ThinkSubmissionInspection) {
-    if (status !== 'pending' && status !== 'running') {
-      // No timers to release: timeouts belong to Think and typing is one-shot.
-      this.ctx.storage.sql.exec(
-        "DELETE FROM discord_calls WHERE created < ? AND NOT (event LIKE 'schedule:%' AND call = 'fixed')",
-        Date.now() - 7 * DAY,
-      );
-      console.info('think: settled', { status });
-    }
   }
 
   public async openModal(
@@ -242,6 +225,64 @@ export class Conversation extends Think<Env> {
       return;
     }
     return { sourceMessageId: value.sourceMessageId, action: value.action };
+  }
+
+  private async createSchedule(task: ScheduledTask, at: string) {
+    this.checkScope(task.guildId, task.channelId);
+    const date = new Date(at);
+    if (
+      !Number.isFinite(date.getTime()) ||
+      date.getTime() <= Date.now() ||
+      date.getTime() > Date.now() + 366 * DAY
+    ) {
+      throw new Error('Schedule must be in the next 366 days.');
+    }
+    const schedules = await this.listSchedules();
+    if (
+      schedules.filter((entry) => entry.callback === 'deliverScheduledTask')
+        .length >= 50
+    ) {
+      throw new Error('This channel has too many scheduled tasks.');
+    }
+    return this.schedule(date, 'deliverScheduledTask', task, {
+      idempotent: true,
+      retry: { maxAttempts: 5 },
+    });
+  }
+
+  private async listChannelSchedules() {
+    return (await this.listSchedules())
+      .filter((entry) => entry.callback === 'deliverScheduledTask')
+      .map(({ id, time, payload }) => {
+        const { creatorId, mode, content } = scheduledTask.parse(payload);
+        return {
+          id,
+          at: new Date(time * 1000).toISOString(),
+          creatorId,
+          mode,
+          preview: content.slice(0, 300),
+          truncated: content.length > 300,
+        };
+      });
+  }
+
+  private async cancelChannelSchedule(id: string, userId: string) {
+    const entry = await this.getScheduleById(id);
+    if (
+      !entry ||
+      entry.callback !== 'deliverScheduledTask' ||
+      scheduledTask.parse(entry.payload).creatorId !== userId
+    ) {
+      return false;
+    }
+    return this.cancelSchedule(id);
+  }
+
+  public async deliverScheduledTask(
+    task: ScheduledTask,
+    entry: Schedule<ScheduledTask>,
+  ) {
+    await this.receiveScheduledTask(task, entry.id, entry.time);
   }
 
   public async receiveScheduledTask(
@@ -282,11 +323,7 @@ export class Conversation extends Think<Env> {
     if (task.mode === 'message') {
       const result = await this.executions.run(
         this.metadata(message, task.sourceMessageId),
-        {
-          name: 'discord_send_message',
-          input: { content: task.content },
-          call: 'fixed',
-        },
+        fixedMessageCall({ content: task.content }),
       );
       if (!result || typeof result !== 'object' || !('message_id' in result)) {
         throw new Error('Scheduled message failed or outcome unknown.');
@@ -296,7 +333,11 @@ export class Conversation extends Think<Env> {
     await this.admit(message, task.sourceMessageId);
   }
 
-  public async receiveGatewayMessage(message: ChannelMessage) {
+  public async receiveGatewayMessage(incoming: ChannelMessage) {
+    const { interaction, ...rest } = incoming;
+    const message = interaction
+      ? { ...rest, text: JSON.stringify(interaction) }
+      : incoming;
     this.checkScope(message.guildId, message.channelId);
     if (
       !snowflake(message.id) ||
@@ -362,7 +403,15 @@ export class Conversation extends Think<Env> {
 
   private record(id: string, kind: string, now: number) {
     const { sql } = this.ctx.storage;
-    sql.exec('DELETE FROM admissions WHERE received_at < ?', now - 7 * DAY);
+    // Cleanup at most hourly; older receipts are harmless until the next pass.
+    if (now - this.lastAdmissionCleanup >= MINUTE * 60) {
+      sql.exec('DELETE FROM admissions WHERE received_at < ?', now - 7 * DAY);
+      sql.exec(
+        "DELETE FROM discord_calls WHERE created < ? AND NOT (event LIKE 'schedule:%' AND call = 'fixed')",
+        now - 7 * DAY,
+      );
+      this.lastAdmissionCleanup = now;
+    }
     sql.exec(
       'INSERT OR IGNORE INTO admissions VALUES (?, ?, ?)',
       id,

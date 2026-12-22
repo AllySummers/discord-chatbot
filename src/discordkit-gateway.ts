@@ -1,11 +1,12 @@
 import {
   createInteractionResponse,
+  getCurrentUser,
   InteractionCallbackType,
 } from '@discordkit/client';
 import { GatewayConnection } from '@discordkit/gateway';
 import { DurableObject } from 'cloudflare:workers';
 import * as z from 'zod';
-import { Discord } from './discordkit-rest';
+import { configureDiscord } from './discordkit-rest';
 import type { Env } from './env';
 import {
   allowedChannel,
@@ -80,8 +81,8 @@ export class DiscordkitGateway extends DurableObject<Env> {
     }
     this.starting = true;
     try {
-      const discord = new Discord(this.env.DISCORD_BOT_TOKEN);
-      const bot = await discord.currentUser();
+      configureDiscord(this.env.DISCORD_BOT_TOKEN);
+      const bot = await getCurrentUser();
       if (bot.id !== this.env.DISCORD_APPLICATION_ID || !bot.bot) {
         await this.stop();
         console.error('discord-gateway: bot identity mismatch');
@@ -152,10 +153,13 @@ export class DiscordkitGateway extends DurableObject<Env> {
         },
       });
       connection.onDispatch((event) => {
-        const submission = parseModalSubmission(
-          { type: `GATEWAY_${event.type}`, data: event.data },
-          this.env,
-        );
+        const submission =
+          event.type === 'INTERACTION_CREATE'
+            ? parseModalSubmission(
+                { type: `GATEWAY_${event.type}`, data: event.data },
+                this.env,
+              )
+            : undefined;
         if (
           submission &&
           allowedChannel(
@@ -167,10 +171,13 @@ export class DiscordkitGateway extends DurableObject<Env> {
           this.ctx.waitUntil(this.handleModalSubmission(submission));
           return;
         }
-        const interaction = parseGatewayInteraction(
-          { type: `GATEWAY_${event.type}`, data: event.data },
-          this.env,
-        );
+        const interaction =
+          event.type === 'INTERACTION_CREATE'
+            ? parseGatewayInteraction(
+                { type: `GATEWAY_${event.type}`, data: event.data },
+                this.env,
+              )
+            : undefined;
         if (
           interaction &&
           allowedChannel(
@@ -182,10 +189,13 @@ export class DiscordkitGateway extends DurableObject<Env> {
           this.ctx.waitUntil(this.handleInteraction(interaction));
           return;
         }
-        const message = parseGatewayMessage(
-          { type: `GATEWAY_${event.type}`, data: event.data },
-          this.env,
-        );
+        const message =
+          event.type === 'MESSAGE_CREATE'
+            ? parseGatewayMessage(
+                { type: `GATEWAY_${event.type}`, data: event.data },
+                this.env,
+              )
+            : undefined;
         if (
           message &&
           allowedChannel(this.env, message.guildId, message.channelId)
@@ -220,16 +230,14 @@ export class DiscordkitGateway extends DurableObject<Env> {
     interaction: NonNullable<ReturnType<typeof parseGatewayInteraction>>,
   ): Promise<void> {
     try {
-      const action = JSON.parse(interaction.message.text) as {
-        component: string;
-      };
-      if (action.component.startsWith('m:')) {
+      const action = interaction.message.interaction?.component;
+      if (action?.startsWith('m:')) {
         const conversation = await conversationFor(
           this.env,
           interaction.message,
         );
         const modal = await conversation.openModal(
-          action.component.slice(2),
+          action.slice(2),
           interaction.message.author.id,
           interaction.message.interactionMessageId ?? '',
         );
@@ -273,11 +281,11 @@ export class DiscordkitGateway extends DurableObject<Env> {
         throw new Error('Unknown modal submission');
       }
       submission.message.interactionMessageId = source.sourceMessageId;
-      submission.message.text = JSON.stringify({
-        ...JSON.parse(submission.message.text),
+      submission.message.interaction = {
+        ...submission.message.interaction,
         component: source.action,
         source_message_id: source.sourceMessageId,
-      });
+      };
       await createInteractionResponse(
         {
           interaction: submission.message.id,

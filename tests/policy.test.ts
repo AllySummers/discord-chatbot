@@ -1,33 +1,85 @@
 import { describe, expect, it } from 'vitest';
-import { isAllowedMessage, parseGatewayMessage } from '../src/policy';
+import {
+  parseGatewayMessage,
+  parseGatewayInteraction,
+  parseModalSubmission,
+} from '../src/policy';
 
-const message = {
-  id: 'm',
-  guild_id: 'g',
-  channel_id: 'c',
-  author: { id: 'u' },
-};
+const guild = '100000000000000001';
+const bot = '100000000000000002';
+const channel = '100000000000000004';
+const user = '100000000000000005';
+const env = { DISCORD_GUILD_ID: guild, DISCORD_APPLICATION_ID: bot };
+
 describe('Discord ingress policy', () => {
-  it('accepts human messages from any channel in the configured guild', () => {
-    expect(isAllowedMessage(message, 'g')).toBe(true);
-    expect(isAllowedMessage({ ...message, channel_id: 'other' }, 'g')).toBe(
-      true,
+  it('accepts human messages and rejects bots, webhooks and foreign guilds', () => {
+    const data = {
+      id: '100000000000000003',
+      guild_id: guild,
+      channel_id: channel,
+      type: 0,
+      content: 'hello',
+      author: { id: user },
+    };
+    const parse = (value: unknown) =>
+      parseGatewayMessage({ type: 'GATEWAY_MESSAGE_CREATE', data: value }, env);
+    expect(parse(data)).toBeDefined();
+    expect(parse({ ...data, guild_id: '100000000000000006' })).toBeUndefined();
+    expect(parse({ ...data, author: { id: user, bot: true } })).toBeUndefined();
+    expect(parse({ ...data, webhook_id: '1' })).toBeUndefined();
+  });
+
+  it('keeps component and modal inputs structured', () => {
+    const common = {
+      id: '100000000000000003',
+      token: 'token',
+      application_id: bot,
+      guild_id: guild,
+      channel_id: channel,
+      member: { user: { id: user } },
+    };
+    const click = parseGatewayInteraction(
+      {
+        type: 'GATEWAY_INTERACTION_CREATE',
+        data: {
+          ...common,
+          type: 3,
+          message: {
+            id: '100000000000000006',
+            author: { id: bot },
+            content: 'vote',
+          },
+          data: { custom_id: 'bot:vote', component_type: 3, values: ['yes'] },
+        },
+      },
+      env,
     );
-    expect(isAllowedMessage({ ...message, guild_id: 'other' }, 'g')).toBe(
-      false,
+    expect(click?.message.interaction).toEqual({
+      component: 'vote',
+      values: ['yes'],
+      source_message_id: '100000000000000006',
+      source_message: 'vote',
+    });
+    const modal = parseModalSubmission(
+      {
+        type: 'GATEWAY_INTERACTION_CREATE',
+        data: {
+          ...common,
+          type: 5,
+          data: {
+            custom_id: 'bot:s:00000000-0000-0000-0000-000000000000',
+            components: [{ value: 'yes' }],
+          },
+        },
+      },
+      env,
     );
-    expect(isAllowedMessage({ ...message, guild_id: undefined }, 'g')).toBe(
-      false,
-    );
-    expect(
-      isAllowedMessage({ ...message, author: { id: 'u', bot: true } }, 'g'),
-    ).toBe(false);
-    expect(isAllowedMessage({ ...message, webhook_id: 'w' }, 'g')).toBe(false);
+    expect(modal?.message.interaction?.modal_submission).toEqual([
+      { value: 'yes' },
+    ]);
   });
 
   it('retains image-only message attachments', () => {
-    const guild = '100000000000000001';
-    const bot = '100000000000000002';
     const attachment = {
       id: '1',
       filename: 'photo.png',
@@ -50,6 +102,14 @@ describe('Discord ingress policy', () => {
       },
       { DISCORD_GUILD_ID: guild, DISCORD_APPLICATION_ID: bot },
     );
-    expect(parsed?.attachments).toEqual([attachment]);
+    expect(parsed?.attachments).toEqual([
+      {
+        id: attachment.id,
+        filename: attachment.filename,
+        size: attachment.size,
+        content_type: attachment.content_type,
+        unavailable: true,
+      },
+    ]);
   });
 });

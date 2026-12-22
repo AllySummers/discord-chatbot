@@ -11,6 +11,5 @@
   "npm.autoDetect": "off",
   // The mise shim gives the Vitest extension the worktree's mise environment, which
   // database tests need. Adjust the path if MISE_DATA_DIR isn't the default.
-  "vitest.nodeExecutable": "${userHome}/.local/share/mise/shims/node",
-  "tailwindCSS.experimental.configFile": "packages/ui/src/styles/globals.css"
+  "vitest.nodeExecutable": "${userHome}/.local/share/mise/shims/node"
 }

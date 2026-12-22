@@ -1,27 +1,6 @@
 import * as z from 'zod';
 import type { Env } from './env';
 
-/** Validate a raw Discord Gateway message before routing it. */
-export const isAllowedMessage = (data: unknown, guildId: string): boolean => {
-  if (!data || typeof data !== 'object' || !guildId) {
-    return false;
-  }
-  const message = data as Record<string, unknown>;
-  const { author } = message;
-  if (!author || typeof author !== 'object') {
-    return false;
-  }
-  const user = author as Record<string, unknown>;
-  return (
-    message.guild_id === guildId &&
-    typeof message.channel_id === 'string' &&
-    typeof message.id === 'string' &&
-    typeof user.id === 'string' &&
-    user.bot !== true &&
-    (message.webhook_id === undefined || message.webhook_id === null)
-  );
-};
-
 export const channelIds = (value = '') =>
   value
     .split(',')
@@ -115,6 +94,17 @@ export interface ChannelMessage {
   reply: { id: string; authorId: string | null; text: string } | null;
   explicit: boolean;
   interactionMessageId?: string;
+  interaction?: {
+    component?: string;
+    values?: string[];
+    source_message_id?: string;
+    source_message?: string;
+    modal_submission?: unknown[];
+    unavailable_attachments?: Record<
+      string,
+      { filename: string; size: number; content_type?: string }
+    >;
+  };
   scheduled?: { scheduleId: string; dueAt: string; mode: 'message' | 'agent' };
 }
 
@@ -123,15 +113,15 @@ export const parseGatewayMessage = (
   env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
 ): ChannelMessage | undefined => {
   const parsed = gatewayEnvelope.safeParse(event);
-  if (
-    !parsed.success ||
-    !isAllowedMessage(parsed.data.data, env.DISCORD_GUILD_ID)
-  ) {
+  if (!parsed.success) {
     return;
   }
   const { data } = parsed.data;
   const bot = env.DISCORD_APPLICATION_ID;
   if (
+    data.guild_id !== env.DISCORD_GUILD_ID ||
+    data.author.bot === true ||
+    (data.webhook_id !== undefined && data.webhook_id !== null) ||
     !snowflake(bot) ||
     ![data.id, data.guild_id, data.channel_id, data.author.id].every((id) =>
       snowflake(id),
@@ -195,49 +185,52 @@ export const parseGatewayMessage = (
 };
 
 /** A component click is an explicit request tied to a bot-authored message. */
+const interactionMember = z.object({
+  nick: z.string().nullish(),
+  user: z.object({
+    id: z.string(),
+    username: z.string().optional(),
+    global_name: z.string().nullish(),
+    bot: z.boolean().optional(),
+    system: z.boolean().optional(),
+  }),
+});
+
+const interactionSchema = z.object({
+  type: z.literal('GATEWAY_INTERACTION_CREATE'),
+  data: z.object({
+    id: z.string(),
+    token: z.string().min(1),
+    application_id: z.string(),
+    type: z.literal(3),
+    guild_id: z.string(),
+    channel_id: z.string(),
+    member: interactionMember,
+    message: z.object({
+      id: z.string(),
+      content: z.string().optional(),
+      author: z.object({ id: z.string() }),
+    }),
+    data: z.object({
+      custom_id: z.string().startsWith('bot:').max(100),
+      component_type: z.union([
+        z.literal(2),
+        z.literal(3),
+        z.literal(5),
+        z.literal(6),
+        z.literal(7),
+        z.literal(8),
+      ]),
+      values: z.array(z.string().max(100)).max(25).optional(),
+    }),
+  }),
+});
+
 export const parseGatewayInteraction = (
   event: unknown,
   env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
 ): { message: ChannelMessage; token: string } | undefined => {
-  const schema = z.object({
-    type: z.literal('GATEWAY_INTERACTION_CREATE'),
-    data: z.object({
-      id: z.string(),
-      token: z.string().min(1),
-      application_id: z.string(),
-      type: z.literal(3),
-      guild_id: z.string(),
-      channel_id: z.string(),
-      member: z.object({
-        nick: z.string().nullish(),
-        user: z.object({
-          id: z.string(),
-          username: z.string().optional(),
-          global_name: z.string().nullish(),
-          bot: z.boolean().optional(),
-          system: z.boolean().optional(),
-        }),
-      }),
-      message: z.object({
-        id: z.string(),
-        content: z.string().optional(),
-        author: z.object({ id: z.string() }),
-      }),
-      data: z.object({
-        custom_id: z.string().startsWith('bot:').max(100),
-        component_type: z.union([
-          z.literal(2),
-          z.literal(3),
-          z.literal(5),
-          z.literal(6),
-          z.literal(7),
-          z.literal(8),
-        ]),
-        values: z.array(z.string().max(100)).max(25).optional(),
-      }),
-    }),
-  });
-  const parsed = schema.safeParse(event);
+  const parsed = interactionSchema.safeParse(event);
   if (!parsed.success) {
     return;
   }
@@ -268,12 +261,13 @@ export const parseGatewayInteraction = (
           80,
         ),
       },
-      text: JSON.stringify({
+      text: '',
+      interaction: {
         component: d.data.custom_id.slice(4),
         values: d.data.values ?? [],
         source_message_id: d.message.id,
         source_message: clipped(d.message.content, 1000),
-      }),
+      },
       timestamp: new Date().toISOString(),
       mentions: [],
       reply: null,
@@ -283,52 +277,44 @@ export const parseGatewayInteraction = (
   };
 };
 
+const modalSubmissionSchema = z.object({
+  type: z.literal('GATEWAY_INTERACTION_CREATE'),
+  data: z.object({
+    id: z.string(),
+    token: z.string().min(1),
+    application_id: z.string(),
+    type: z.literal(5),
+    guild_id: z.string(),
+    channel_id: z.string(),
+    member: interactionMember,
+    data: z.object({
+      custom_id: z.string().regex(/^bot:s:[0-9a-f-]{36}$/),
+      components: z.array(z.unknown()).max(10),
+      resolved: z
+        .object({
+          attachments: z
+            .record(
+              z.string(),
+              z.object({
+                filename: z.string(),
+                size: z.number(),
+                content_type: z.string().optional(),
+              }),
+            )
+            .optional(),
+        })
+        .optional(),
+    }),
+  }),
+});
+
 export const parseModalSubmission = (
   event: unknown,
   env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
 ):
   | { message: ChannelMessage; token: string; submission: string }
   | undefined => {
-  const schema = z.object({
-    type: z.literal('GATEWAY_INTERACTION_CREATE'),
-    data: z.object({
-      id: z.string(),
-      token: z.string().min(1),
-      application_id: z.string(),
-      type: z.literal(5),
-      guild_id: z.string(),
-      channel_id: z.string(),
-      member: z.object({
-        nick: z.string().nullish(),
-        user: z.object({
-          id: z.string(),
-          username: z.string().optional(),
-          global_name: z.string().nullish(),
-          bot: z.boolean().optional(),
-          system: z.boolean().optional(),
-        }),
-      }),
-      data: z.object({
-        custom_id: z.string().regex(/^bot:s:[0-9a-f-]{36}$/),
-        components: z.array(z.unknown()).max(10),
-        resolved: z
-          .object({
-            attachments: z
-              .record(
-                z.string(),
-                z.object({
-                  filename: z.string(),
-                  size: z.number(),
-                  content_type: z.string().optional(),
-                }),
-              )
-              .optional(),
-          })
-          .optional(),
-      }),
-    }),
-  });
-  const result = schema.safeParse(event);
+  const result = modalSubmissionSchema.safeParse(event);
   if (!result.success) {
     return;
   }
@@ -345,11 +331,11 @@ export const parseModalSubmission = (
   ) {
     return;
   }
-  const input = JSON.stringify({
+  const input = {
     modal_submission: d.data.components,
     unavailable_attachments: d.data.resolved?.attachments,
-  });
-  if (input.length > 16_000) {
+  };
+  if (JSON.stringify(input).length > 16_000) {
     return;
   }
   return {
@@ -366,7 +352,8 @@ export const parseModalSubmission = (
           80,
         ),
       },
-      text: input,
+      text: '',
+      interaction: input,
       timestamp: new Date().toISOString(),
       mentions: [],
       reply: null,

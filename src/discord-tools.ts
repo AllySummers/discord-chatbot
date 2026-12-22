@@ -13,6 +13,7 @@ import {
   listActiveGuildThreads,
   listPublicArchivedThreads,
   searchGuildMessages,
+  triggerTypingIndicator,
   type Channel,
   type Message,
 } from '@discordkit/client';
@@ -24,7 +25,7 @@ import {
   modalsSchema,
   type StoredModal,
 } from './components';
-import { DiscordToolError, type Discord } from './discordkit-rest';
+import { DiscordToolError } from './discordkit-rest';
 import type { ScheduledTask } from './scheduling';
 
 const snowflake = /^\d{17,20}$/;
@@ -66,24 +67,23 @@ const emoji = z
     'One emoji: Unicode (👍), Discord custom emoji markup (<:name:id> or <a:name:id>), or name:id.',
   );
 
-interface ToolContext {
+export interface ToolContext {
   guildId: string;
   currentChannel: string;
   readableChannels: string[];
   allowedChannels: string[];
   ensureActive: () => void;
-  discord: Discord;
   triggeringMessage: string;
-  botId?: string;
-  callId?: string;
-  saveModal?: (id: string, modal: StoredModal) => Promise<void>;
-  schedules?: {
+  botId: string;
+  callId: string;
+  saveModal: (id: string, modal: StoredModal) => Promise<void>;
+  schedules: {
     create: (task: ScheduledTask, at: string) => Promise<unknown>;
     list: () => Promise<unknown>;
     cancel: (id: string, userId: string) => Promise<boolean>;
   };
-  userId?: string;
-  scheduled?: boolean;
+  userId: string;
+  scheduled: boolean;
 }
 
 const messageIdSchema = z.string().regex(snowflake);
@@ -248,11 +248,31 @@ const nonceForCall = async (callId: string) =>
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('');
 
+const sendMessage = async (
+  context: ToolContext,
+  body: Parameters<typeof createMessage>[0]['body'],
+  replyTo?: string,
+) => {
+  const nonce = await nonceForCall(context.callId);
+  context.ensureActive();
+  const messageBody = {
+    ...body,
+    allowedMentions: context.scheduled
+      ? mentionsDisabled
+      : { parse: ['users' as const], repliedUser: false },
+    nonce,
+    enforceNonce: true,
+    ...(replyTo && {
+      messageReference: { messageId: replyTo, failIfNotExists: true },
+    }),
+  };
+  return createMessage({ channel: context.currentChannel, body: messageBody });
+};
+
 const checkOwnedMessage = async (context: ToolContext, message: string) => {
   const request = { channel: context.currentChannel, message };
   const existing = await getChannelMessage(request);
   if (
-    !context.botId ||
     existing.author.id !== context.botId ||
     existing.channelId !== context.currentChannel
   ) {
@@ -269,7 +289,7 @@ const tools = {
       'Show a short typing indicator in this channel. Call once when you decide to reply.',
     schema: z.strictObject({}),
     execute: async (context) => {
-      await context.discord.typing({ channel: context.currentChannel });
+      await triggerTypingIndicator({ channel: context.currentChannel });
       return { started: true };
     },
   }),
@@ -290,9 +310,6 @@ const tools = {
     }),
     write: true,
     execute: async (context, args) => {
-      if (!context.schedules || !context.userId || !context.callId) {
-        throw new DiscordToolError('Scheduling is unavailable.');
-      }
       const at = new Date(args.at);
       if (
         at.getTime() <= Date.now() ||
@@ -317,26 +334,16 @@ const tools = {
   discord_schedule_list: tool({
     description: 'List upcoming scheduled actions for this channel.',
     schema: z.strictObject({}),
-    execute: async (context) => {
-      if (!context.schedules) {
-        throw new DiscordToolError('Scheduling is unavailable.');
-      }
-      return context.schedules.list();
-    },
+    execute: async (context) => context.schedules.list(),
   }),
   discord_schedule_cancel: tool({
     description:
       'Cancel a scheduled action created by the requesting user in this channel.',
     schema: z.strictObject({ id: z.string().min(1).max(100) }),
     write: true,
-    execute: async (context, args) => {
-      if (!context.schedules || !context.userId) {
-        throw new DiscordToolError('Scheduling is unavailable.');
-      }
-      return {
-        cancelled: await context.schedules.cancel(args.id, context.userId),
-      };
-    },
+    execute: async (context, args) => ({
+      cancelled: await context.schedules.cancel(args.id, context.userId),
+    }),
   }),
   discord_send_message: tool({
     description:
@@ -350,9 +357,6 @@ const tools = {
     }),
     write: true,
     execute: async (context, args) => {
-      const nonce = context.callId
-        ? await nonceForCall(context.callId)
-        : undefined;
       const built = await buildComponents(
         args.components,
         args.modals,
@@ -366,25 +370,15 @@ const tools = {
           'V2 messages use text display components instead of content.',
         );
       }
-      context.ensureActive();
-      const sent = await createMessage({
-        channel: context.currentChannel,
-        body: {
+      const sent = await sendMessage(
+        context,
+        {
           ...(args.content && { content: args.content }),
-          allowedMentions: context.scheduled
-            ? mentionsDisabled
-            : { parse: ['users'], repliedUser: false },
           ...(built && { components: built }),
           ...(args.components_v2 && { flags: 32_768 }),
-          ...(nonce && { nonce, enforceNonce: true }),
-          ...(args.reply_to && {
-            messageReference: {
-              messageId: args.reply_to,
-              failIfNotExists: true,
-            },
-          }),
         },
-      });
+        args.reply_to,
+      );
       return { message_id: sent.id };
     },
   }),
@@ -517,35 +511,42 @@ const tools = {
           'Could not download the generated meme image.',
         );
       }
-      const image = await imageResponse.blob();
-      if (image.size === 0 || image.size > 8 * 1024 * 1024) {
+      const maxImageBytes = 8 * 1024 * 1024;
+      const { body } = imageResponse;
+      if (!body) {
+        throw new DiscordToolError('Generated meme image is empty.');
+      }
+      const chunks: Array<Uint8Array<ArrayBuffer>> = [];
+      let size = 0;
+      for await (const chunk of body) {
+        size += chunk.byteLength;
+        if (size > maxImageBytes) {
+          throw new DiscordToolError(
+            'Generated meme image is empty or too large to attach.',
+          );
+        }
+        chunks.push(chunk);
+      }
+      const image = new Blob(chunks, { type: imageType });
+      if (image.size === 0) {
         throw new DiscordToolError(
           'Generated meme image is empty or too large to attach.',
         );
       }
-      const nonce = context.callId
-        ? await nonceForCall(context.callId)
-        : undefined;
-      context.ensureActive();
-      const sent = await createMessage({
-        channel: context.currentChannel,
-        body: {
+      const sent = await sendMessage(
+        context,
+        {
           ...(args.caption && { content: args.caption }),
-          allowedMentions: context.scheduled
-            ? mentionsDisabled
-            : { parse: ['users'], repliedUser: false },
           files: [
-            { filename: 'meme.png', content: image, contentType: imageType },
-          ],
-          ...(nonce && { nonce, enforceNonce: true }),
-          ...(args.reply_to && {
-            messageReference: {
-              messageId: args.reply_to,
-              failIfNotExists: true,
+            {
+              filename: `meme.${({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' } as Record<string, string>)[imageType] ?? 'bin'}`,
+              content: image,
+              contentType: imageType,
             },
-          }),
+          ],
         },
-      });
+        args.reply_to,
+      );
       return { message_id: sent.id, image_url: imageUrl.href };
     },
   }),
@@ -840,20 +841,30 @@ const tools = {
 const findTool = (name: string) =>
   Object.hasOwn(tools, name) ? tools[name as keyof typeof tools] : undefined;
 
-export const isDiscordWrite = (name: string) => findTool(name)?.write === true;
-
 export interface DiscordCall {
   name: string;
   input: unknown;
   call: string;
   signal?: AbortSignal;
+  definition: {
+    write?: boolean;
+    run: (context: ToolContext, input: unknown) => Promise<unknown>;
+  };
 }
+
+export const fixedMessageCall = (input: unknown): DiscordCall => ({
+  name: 'discord_send_message',
+  input,
+  call: 'fixed',
+  definition: tools.discord_send_message,
+});
 
 export const discordTools = (
   execute: (call: DiscordCall) => Promise<unknown>,
 ): ToolSet =>
   Object.fromEntries(
-    Object.entries(tools).map(([name, { description, schema }]) => {
+    Object.entries(tools).map(([name, definition]) => {
+      const { description, schema } = definition;
       // Advertise the input, not transformed emoji/defaults. runDiscordTool parses once.
       const input = z.toJSONSchema(schema, { io: 'input', target: 'draft-07' });
       delete input.$schema;
@@ -866,6 +877,7 @@ export const discordTools = (
           execute: (args, options) =>
             execute({
               name,
+              definition,
               input: args,
               call: options.toolCallId,
               signal: options.abortSignal,

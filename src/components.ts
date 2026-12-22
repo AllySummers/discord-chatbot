@@ -30,8 +30,6 @@ export const modalsSchema = z
   )
   .max(10)
   .optional();
-export type ModalDefinition =
-  z.output<typeof modalsSchema> extends Array<infer T> | undefined ? T : never;
 export type StoredModal = APIModalInteractionResponseCallbackData;
 
 type JsonComponent = Record<string, unknown>;

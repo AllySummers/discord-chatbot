@@ -1,6 +1,6 @@
 # Discord + Cloudflare Think
 
-Experimental single-persona Worker, **not deployed or runtime-tested**. `discord-think-poc` has its own SQLite Durable Objects and no custom domain. It is not an upgrade of the previous Worker. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. **Only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
+Experimental single-persona Worker, **not deployed or live-tested**. `discord-think-poc` has its own SQLite Durable Objects and no custom domain. It is not an upgrade of the previous Worker. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. **Only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
 
 ```text
 Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
@@ -8,7 +8,7 @@ Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
                                              |-- durable submissions, session, memory
                                              |-- AI SDK model + Computer workspace
                                              |-- guarded Discord REST / MemeGen tools
-                                             `-- ChannelScheduler DO -> private RPC
+                                             `-- Agent Scheduler -> durable callbacks
 ```
 
 ## Manual setup (later)
@@ -65,4 +65,4 @@ Pinned `cf` 1.2.0, Vite plugin 2.2.0, `agents` 0.37.1, Think 0.26.0, Computer 0.
 
 **Peer exception:** Think's [manifest](https://github.com/cloudflare/agents/blob/main/packages/think/package.json) declares `^0.10.0` (below 0.11.0), introduced with the 0.24 Codemode transition. `pnpm-workspace.yaml` overrides just this peer for Think 0.26.0. [Computer 0.11.5+](https://github.com/cloudflare/computer/blob/main/packages/computer/CHANGELOG.md) removes a recursive `exec` input schema some providers reject. Think's `Workspace` and `createAITools` calls and our backend options match the new package. We don't use detached execution, replay or custom host modules. This is outside the declared range and has only been checked statically. Verify tool execution and isolation before live use. Recheck or remove the override on upgrade. To return to the declared pairing **before deployment**, pin Computer 0.10.0, remove the peer override and run `pnpm install --strict-peer-dependencies`; don't assume stored workspaces can be downgraded.
 
-References: [Think](https://developers.cloudflare.com/agents/harnesses/think/), [submissions](https://developers.cloudflare.com/agents/harnesses/think/programmatic-submissions/), [hooks](https://developers.cloudflare.com/agents/harnesses/think/lifecycle-hooks/), [sessions](https://developers.cloudflare.com/agents/harnesses/think/sessions/), [context](https://developers.cloudflare.com/agents/harnesses/think/context/), [tools](https://developers.cloudflare.com/agents/harnesses/think/tools/), [models](https://developers.cloudflare.com/agents/models/ai-sdk/), [routing](https://developers.cloudflare.com/agents/agent-class/routing/), [Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/api-reference/), [cf config](https://developers.cloudflare.com/cf/projects/cloudflare-config/). The migration used Cloudflare's upstream documentation source, examples and published packages. Old harness, permission and stub fixtures are preserved in `tests/historical/` for reference, not executable coverage. No unit, integration or live tests were run for this implementation.
+References: [Think](https://developers.cloudflare.com/agents/harnesses/think/), [submissions](https://developers.cloudflare.com/agents/harnesses/think/programmatic-submissions/), [hooks](https://developers.cloudflare.com/agents/harnesses/think/lifecycle-hooks/), [sessions](https://developers.cloudflare.com/agents/harnesses/think/sessions/), [context](https://developers.cloudflare.com/agents/harnesses/think/context/), [tools](https://developers.cloudflare.com/agents/harnesses/think/tools/), [models](https://developers.cloudflare.com/agents/models/ai-sdk/), [routing](https://developers.cloudflare.com/agents/agent-class/routing/), [Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/api-reference/), [cf config](https://developers.cloudflare.com/cf/projects/cloudflare-config/). Local tests cover selected ingress, Discordkit and meme behaviours. Live Discord and model integration remain unverified.

@@ -33,10 +33,6 @@ export default defineConfig({
         worker,
         exportName: 'Conversation',
       }),
-      SCHEDULES: bindings.durableObject({
-        worker,
-        exportName: 'ChannelScheduler',
-      }),
       AI: bindings.ai(),
       LOADER: bindings.workerLoader(),
       MODEL_ID: bindings.text(
@@ -62,7 +58,6 @@ export default defineConfig({
     exports: {
       DiscordGatewayDO: exports.durableObject({ storage: 'sqlite' }),
       Conversation: exports.durableObject({ storage: 'sqlite' }),
-      ChannelScheduler: exports.durableObject({ storage: 'sqlite' }),
     },
   },
 });
