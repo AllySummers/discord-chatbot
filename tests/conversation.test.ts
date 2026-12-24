@@ -3,10 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { discord } from '@discordkit/client';
 import { Conversation } from '../src/conversation';
 import type { Env } from '../src/env';
-import type { ChannelMessage } from '../src/policy';
+import { parseGatewayMessage, type ChannelMessage } from '../src/policy';
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn<() => Promise<{ id: string }>>(),
+  upload: vi.fn<(input: { file: File }) => Promise<{ id: string }>>(),
+  add: vi.fn<
+    (
+      session: string,
+      input: unknown,
+    ) => Promise<{ type: string; mount_path: string }>
+  >(),
   send: vi.fn<(session: string, input: unknown) => Promise<unknown>>(),
   list: vi.fn<() => AsyncIterable<unknown>>(),
   runTool: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -18,9 +25,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@anthropic-ai/sdk', () => ({
   NotFoundError: class extends Error {},
   default: class {
+    public files = { upload: mocks.upload };
     public beta = {
       sessions: {
         create: mocks.create,
+        resources: { add: mocks.add },
         events: { send: mocks.send, list: mocks.list },
       },
     };
@@ -503,6 +512,82 @@ describe('Discord conversation queue', () => {
     await conversation.accept(incoming('off', false));
     await tick(2000);
     expect(mocks.create).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('downloads and mounts a native Discord voice message without interpreting it', async () => {
+    const { conversation, db, tick } = setup();
+    const audio = new Uint8Array([79, 103, 103, 83, 0, 255]);
+    const url =
+      'https://cdn.discordapp.com/attachments/1/2/voice-message.ogg?ex=123&is=456&hm=abc';
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(audio));
+    vi.stubGlobal('fetch', fetchMock);
+    mocks.upload.mockResolvedValue({ id: 'voice-file' });
+    mocks.add.mockResolvedValue({
+      type: 'file',
+      mount_path: '/mnt/session/uploads/voice-file',
+    });
+
+    const message = parseGatewayMessage(
+      {
+        type: 'GATEWAY_MESSAGE_CREATE',
+        data: {
+          id: '100000000000000005',
+          guild_id: guild,
+          channel_id: channel,
+          type: 0,
+          flags: 8192, // IS_VOICE_MESSAGE
+          author: { id: user },
+          content: '',
+          attachments: [
+            {
+              id: '2',
+              filename: 'voice-message.ogg',
+              content_type: 'audio/ogg',
+              size: audio.byteLength,
+              url,
+              duration_secs: 1.5,
+              waveform: 'AA==',
+            },
+          ],
+        },
+      },
+      {
+        DISCORD_GUILD_ID: guild,
+        DISCORD_APPLICATION_ID: '100000000000000004',
+      },
+    );
+    expect(message).toBeDefined();
+    await conversation.receiveGatewayMessage(message!);
+    await tick(2000);
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(new URL(url), {
+      redirect: 'error',
+    });
+    expect(mocks.upload).toHaveBeenCalledOnce();
+    const [[{ file }]] = mocks.upload.mock.calls;
+    expect(file.name).toBe('voice-message.ogg');
+    expect(file.type).toBe('audio/ogg');
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(audio);
+    expect(mocks.add).toHaveBeenCalledWith('session', {
+      type: 'file',
+      file_id: 'voice-file',
+    });
+    expect(mocks.send).toHaveBeenCalledWith('session', {
+      events: [
+        {
+          type: 'user.message',
+          content: [
+            {
+              type: 'text',
+              text: expect.stringContaining('/mnt/session/uploads/voice-file'),
+            },
+          ],
+        },
+      ],
+    });
     db.close();
   });
 
