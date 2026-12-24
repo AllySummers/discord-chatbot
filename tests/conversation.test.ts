@@ -544,6 +544,7 @@ describe('Discord conversation queue', () => {
       expect.objectContaining({
         currentChannel: thread,
         triggeringMessage: 'trigger',
+        loadOutputFiles: expect.any(Function),
       }),
       'discord_send_message',
       expect.anything(),

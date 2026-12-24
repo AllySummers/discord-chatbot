@@ -23,6 +23,12 @@ import {
   modalsSchema,
   type StoredModal,
 } from './components.ts';
+// oxlint-disable-next-line import/extensions -- provisioning runs TypeScript directly
+import {
+  attachmentsSchema,
+  buildAttachmentFiles,
+  type LoadOutputFiles,
+} from './discord-attachments.ts';
 // oxlint-disable-next-line import/extensions -- native Node runs provisioning directly
 import { DiscordToolError } from './discordkit-rest.ts';
 import type { ScheduledTask } from './scheduling';
@@ -80,6 +86,7 @@ interface ToolContext {
   };
   userId?: string;
   scheduled?: boolean;
+  loadOutputFiles?: LoadOutputFiles;
 }
 
 const messageIdSchema = z.string().regex(snowflake);
@@ -264,10 +271,11 @@ const tools = {
   }),
   discord_send_message: tool({
     description:
-      'Send a message to the current channel. Supply reply_to to reply inline to a specific message in that channel.',
+      'Send a message or attach files to the current channel. Supply reply_to to reply inline. Use attachments with filename and text for simple UTF-8 exports, or write a file to /mnt/session/outputs/ and supply just its filename. Attachments cannot be used with components_v2.',
     schema: z.strictObject({
       content: content.optional(),
       reply_to: messageIdSchema.optional(),
+      attachments: attachmentsSchema,
       components: componentsSchema,
       components_v2: z.boolean().optional(),
       modals: modalsSchema,
@@ -277,13 +285,24 @@ const tools = {
       const nonce = context.callId
         ? await nonceForCall(context.callId)
         : undefined;
+      if (args.components_v2 && args.attachments) {
+        throw new DiscordToolError(
+          'Send attachments in a regular message, not a components V2 message.',
+        );
+      }
+      const files = await buildAttachmentFiles(
+        args.attachments,
+        context.loadOutputFiles,
+      );
       const built = await buildComponents(
         args.components,
         args.modals,
         context.saveModal,
       );
-      if (!args.content && !built?.length) {
-        throw new DiscordToolError('Provide content or components.');
+      if (!args.content && !built?.length && !files?.length) {
+        throw new DiscordToolError(
+          'Provide content, components or attachments.',
+        );
       }
       if (args.components_v2 && args.content) {
         throw new DiscordToolError(
@@ -298,6 +317,7 @@ const tools = {
             ? mentionsDisabled
             : { parse: ['users'], repliedUser: false },
           ...(built && { components: built }),
+          ...(files && { files }),
           ...(args.components_v2 && { flags: 32_768 }),
           ...(nonce && { nonce, enforceNonce: true }),
           ...(args.reply_to && {

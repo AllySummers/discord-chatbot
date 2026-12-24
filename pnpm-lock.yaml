@@ -182,7 +182,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@discordkit/core@4.3.0': 1c8cd3a8a70e1021c9b7aa6192bef6f06bced3612b9f1edc08aa17dd74021430
+  '@discordkit/core@4.3.0': 70fb1ce9ee3f9c88b19d13b06f969e7eebba291cf71d7185221044238231c9f7
   '@discordkit/gateway@1.0.4': 0420d3d0734b00048edeace175cc37ea272150b04cd0624be62cbbc0543f59d8
 
 importers:
@@ -2551,17 +2551,17 @@ snapshots:
 
   '@discordkit/client@4.6.0(valibot@1.6.0(typescript@7.1.2))':
     dependencies:
-      '@discordkit/core': 4.3.0(patch_hash=1c8cd3a8a70e1021c9b7aa6192bef6f06bced3612b9f1edc08aa17dd74021430)(valibot@1.6.0(typescript@7.1.2))
+      '@discordkit/core': 4.3.0(patch_hash=70fb1ce9ee3f9c88b19d13b06f969e7eebba291cf71d7185221044238231c9f7)(valibot@1.6.0(typescript@7.1.2))
       valibot: 1.6.0(typescript@7.1.2)
 
-  '@discordkit/core@4.3.0(patch_hash=1c8cd3a8a70e1021c9b7aa6192bef6f06bced3612b9f1edc08aa17dd74021430)(valibot@1.6.0(typescript@7.1.2))':
+  '@discordkit/core@4.3.0(patch_hash=70fb1ce9ee3f9c88b19d13b06f969e7eebba291cf71d7185221044238231c9f7)(valibot@1.6.0(typescript@7.1.2))':
     dependencies:
       valibot: 1.6.0(typescript@7.1.2)
 
   '@discordkit/gateway@1.0.4(patch_hash=0420d3d0734b00048edeace175cc37ea272150b04cd0624be62cbbc0543f59d8)(valibot@1.6.0(typescript@7.1.2))':
     dependencies:
       '@discordkit/client': 4.6.0(valibot@1.6.0(typescript@7.1.2))
-      '@discordkit/core': 4.3.0(patch_hash=1c8cd3a8a70e1021c9b7aa6192bef6f06bced3612b9f1edc08aa17dd74021430)(valibot@1.6.0(typescript@7.1.2))
+      '@discordkit/core': 4.3.0(patch_hash=70fb1ce9ee3f9c88b19d13b06f969e7eebba291cf71d7185221044238231c9f7)(valibot@1.6.0(typescript@7.1.2))
       valibot: 1.6.0(typescript@7.1.2)
 
   '@emnapi/runtime@1.11.3':

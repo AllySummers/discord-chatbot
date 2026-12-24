@@ -2,6 +2,7 @@ import Anthropic, { NotFoundError } from '@anthropic-ai/sdk';
 import { DurableObject } from 'cloudflare:workers';
 import { createCmaClient } from './cma';
 import type { StoredModal } from './components';
+import { downloadSessionOutputs } from './discord-attachments';
 import { describeDiscordRestError } from './discord-rest';
 import { isDiscordWrite, runDiscordTool } from './discord-tools';
 import { Discord, DiscordToolError } from './discordkit-rest';
@@ -766,6 +767,13 @@ export class Conversation extends DurableObject<Env> {
                               `${this.env.DISCORD_GUILD_ID}:${job.channel_id}`,
                             ),
                           }),
+                          loadOutputFiles: (filenames, maxBytes) =>
+                            downloadSessionOutputs(
+                              client,
+                              sessionId,
+                              filenames,
+                              maxBytes,
+                            ),
                           saveModal: (id, modal) =>
                             this.ctx.storage.put(`modal:${id}`, modal),
                         },
