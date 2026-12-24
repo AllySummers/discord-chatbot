@@ -1,3 +1,4 @@
+import { setTimeout } from 'node:timers/promises';
 import type Anthropic from '@anthropic-ai/sdk';
 import {
   createMessage,
@@ -94,6 +95,14 @@ const attachmentsSchema = z
         .string()
         .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/)
         .describe('Unique basename with extension; no directory or path.'),
+      content_type: z
+        .string()
+        .max(255)
+        .regex(/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+(?:;[ -~]+)?$/)
+        .optional()
+        .describe(
+          'MIME type, e.g. application/json or text/csv. Defaults to plain text for inline files or the CMA file MIME type.',
+        ),
       text: z
         .string()
         .max(MAX_ATTACHMENT_BYTES)
@@ -105,6 +114,11 @@ const attachmentsSchema = z
   )
   .min(1)
   .max(10)
+  .refine(
+    (files) =>
+      new Set(files.map(({ filename }) => filename)).size === files.length,
+    { error: 'Attachment filenames must be unique.' },
+  )
   .optional()
   .describe('Up to 10 files, 8 MiB total. Use unique filenames.');
 
@@ -137,14 +151,11 @@ const findSessionOutputs = async (
   { client, id }: NonNullable<ToolContext['outputSession']>,
   filenames: string[],
 ) => {
-  // CMA may publish generated files a few seconds after the tool pause.
-  /* oxlint-disable eslint/no-await-in-loop -- Poll the current session. */
-  for (const delay of [0, 1000, 2000, 4000]) {
+  // CMA output files may take a few seconds to appear; retry once.
+  /* oxlint-disable eslint/no-await-in-loop -- Retry the current session. */
+  for (const delay of [0, 3000]) {
     if (delay) {
-      // oxlint-disable-next-line promise/avoid-new -- Workers use callback-based timers.
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, delay);
-      });
+      await setTimeout(delay);
     }
     const page = await client.beta.files.list({
       scope_id: id,
@@ -186,52 +197,43 @@ const buildAttachmentFiles = async (
   if (!attachments) {
     return;
   }
-  if (
-    new Set(attachments.map(({ filename }) => filename)).size !==
-    attachments.length
-  ) {
-    throw new DiscordToolError('Attachment filenames must be unique.');
-  }
-  const blobs = new Map<string, Blob>();
-  const outputNames: string[] = [];
   let remaining = MAX_ATTACHMENT_BYTES;
-  for (const { filename, text } of attachments) {
-    if (text === undefined) {
-      outputNames.push(filename);
-      continue;
-    }
-    const blob = new Blob([text], {
-      type: filename.endsWith('.json')
-        ? 'application/json'
-        : 'text/plain;charset=utf-8',
-    });
-    if (blob.size === 0 || blob.size > remaining) {
+  const checkSize = (size: number) => {
+    if (!Number.isSafeInteger(size) || size <= 0 || size > remaining) {
       throw new DiscordToolError(
         'Attachments must be non-empty and at most 8 MiB in total.',
       );
     }
-    remaining -= blob.size;
-    blobs.set(filename, blob);
-  }
-  if (outputNames.length) {
+    remaining -= size;
+  };
+
+  const files = attachments.map(({ filename, text, content_type }) => {
+    const blob =
+      text === undefined
+        ? undefined
+        : new Blob([text], {
+            type: content_type ?? 'text/plain;charset=utf-8',
+          });
+    if (blob) {
+      checkSize(blob.size);
+    }
+    return { filename, blob, contentType: content_type };
+  });
+  const pending = files.filter(({ blob }) => blob === undefined);
+  if (pending.length) {
     if (!session) {
       throw new DiscordToolError('CMA output attachments are unavailable.');
     }
     try {
-      const outputs = await findSessionOutputs(session, outputNames);
-      // Check the entire upload budget before downloading any output.
-      if (
-        outputs.some(
-          ({ size_bytes }) =>
-            !Number.isSafeInteger(size_bytes) || size_bytes <= 0,
-        ) ||
-        outputs.reduce((size, file) => size + file.size_bytes, 0) > remaining
-      ) {
-        throw new DiscordToolError(
-          'Attachments must be non-empty and at most 8 MiB in total.',
-        );
+      const outputs = await findSessionOutputs(
+        session,
+        pending.map(({ filename }) => filename),
+      );
+      // Validate the entire upload budget before downloading.
+      for (const { size_bytes } of outputs) {
+        checkSize(size_bytes);
       }
-      for (const file of outputs) {
+      for (const [index, file] of outputs.entries()) {
         // oxlint-disable-next-line eslint/no-await-in-loop -- Bound Worker memory.
         const response = await session.client.files.download(file.id);
         // oxlint-disable-next-line eslint/no-await-in-loop
@@ -239,7 +241,9 @@ const buildAttachmentFiles = async (
         if (blob.size !== file.size_bytes) {
           throw new DiscordToolError('Downloaded output file size mismatch.');
         }
-        blobs.set(file.filename, blob);
+        const attachment = pending[index];
+        attachment.blob = blob;
+        attachment.contentType ??= file.mime_type;
       }
     } catch (error) {
       if (error instanceof DiscordToolError) {
@@ -250,15 +254,14 @@ const buildAttachmentFiles = async (
       );
     }
   }
-  return attachments.map(({ filename }) => {
-    const blob = blobs.get(filename);
+  return files.map(({ filename, blob, contentType }) => {
     if (!blob) {
       throw new DiscordToolError('Attachment could not be prepared.');
     }
     return {
       filename,
       content: blob,
-      contentType: blob.type || 'application/octet-stream',
+      contentType: contentType || blob.type || 'application/octet-stream',
     };
   });
 };
@@ -419,7 +422,7 @@ const tools = {
   }),
   discord_send_message: tool({
     description:
-      'Send a message or attach files to the current channel. Supply reply_to to reply inline. Use attachments with filename and text for simple UTF-8 exports, or write a file to /mnt/session/outputs/ and supply just its filename. Attachments cannot be used with components_v2.',
+      'Send a message or attach files to the current channel. Supply reply_to to reply inline. Use attachments with filename, text and optional content_type for UTF-8 exports, or write a file to /mnt/session/outputs/ and supply its filename. Attachments cannot be used with components_v2.',
     schema: z.strictObject({
       content: content.optional(),
       reply_to: messageIdSchema.optional(),

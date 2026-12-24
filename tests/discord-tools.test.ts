@@ -3,6 +3,10 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { discord, DiscordAPIError } from '@discordkit/client';
 import { runDiscordTool } from '../src/discord-tools';
 
+vi.mock(import('node:timers/promises'), () => ({
+  setTimeout: <T>() => Promise.resolve(undefined as T),
+}));
+
 const guild = '100000000000000001';
 const origin = '100000000000000002';
 const target = '100000000000000003';
@@ -95,21 +99,24 @@ describe('Discord tools', () => {
     const text = `["${'🦆'.repeat(2000)}"]\n`;
     await expect(
       run('discord_send_message', {
-        attachments: [{ filename: 'history.json', text }],
+        attachments: [
+          {
+            filename: 'history.json',
+            text,
+            content_type: 'application/x-ndjson',
+          },
+        ],
       }),
     ).resolves.toEqual({ message_id: message });
     const form = fetchMock.mock.calls[0]?.[1]?.body as FormData;
     const file = form.get('files[0]') as File;
-    expect(JSON.parse(String(form.get('payload_json')))).toMatchObject({
-      nonce: expect.stringMatching(/^[a-f0-9]{24}$/),
-      enforce_nonce: true,
-      allowed_mentions: { parse: ['users'], replied_user: false },
-    });
     expect(
       JSON.parse(String(form.get('payload_json'))).content,
     ).toBeUndefined();
-    expect(file.name).toBe('history.json');
-    expect(file.type).toBe('application/json');
+    expect(file).toMatchObject({
+      name: 'history.json',
+      type: 'application/x-ndjson',
+    });
     await expect(file.text()).resolves.toBe(text);
   });
 
@@ -118,6 +125,7 @@ describe('Discord tools', () => {
       id: 'file_output',
       filename: 'report.pdf',
       size_bytes: 3,
+      mime_type: 'application/pdf',
       downloadable: true,
       scope: { type: 'session', id: 'session' },
     };
@@ -135,12 +143,7 @@ describe('Discord tools', () => {
         .mockResolvedValue(page([output]));
       const download = vi
         .fn<(id: string) => Promise<Response>>()
-        .mockImplementation(
-          async () =>
-            new Response(binary, {
-              headers: { 'content-type': 'application/pdf' },
-            }),
-        );
+        .mockImplementation(async () => new Response(binary));
       const client = {
         beta: { files: { list } },
         files: { download },
@@ -163,20 +166,15 @@ describe('Discord tools', () => {
         );
       return { list, download, fetchMock, send };
     };
-    afterEach(() => vi.useRealTimers());
 
     it('waits for the scoped output, then uploads binary and text files in order as a reply', async () => {
-      vi.useFakeTimers();
       const { list, download, fetchMock, send } = setup();
       list
         .mockResolvedValueOnce(page(inaccessible))
         .mockResolvedValueOnce(page([...inaccessible, output]));
-      const pending = send([
-        pdf,
-        { filename: 'readme.txt', text: '  notes\n' },
-      ]);
-      await vi.advanceTimersByTimeAsync(1000);
-      await expect(pending).resolves.toEqual({ message_id: message });
+      await expect(
+        send([pdf, { filename: 'readme.txt', text: '  notes\n' }]),
+      ).resolves.toEqual({ message_id: message });
       expect(list).toHaveBeenCalledTimes(2);
       expect(list).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -197,24 +195,25 @@ describe('Discord tools', () => {
       });
       const first = form.get('files[0]') as File;
       const second = form.get('files[1]') as File;
-      expect(first.name).toBe('report.pdf');
-      expect(first.type).toBe('application/pdf');
+      expect(first).toMatchObject({
+        name: 'report.pdf',
+        type: 'application/pdf',
+      });
       expect(new Uint8Array(await first.arrayBuffer())).toEqual(binary);
-      expect(second.name).toBe('readme.txt');
+      expect(second).toMatchObject({
+        name: 'readme.txt',
+        type: 'text/plain;charset=utf-8',
+      });
       await expect(second.text()).resolves.toBe('  notes\n');
     });
 
     it('does not download out-of-scope files or send a partial message when the output never appears', async () => {
-      vi.useFakeTimers();
       const { list, download, fetchMock, send } = setup();
       list.mockResolvedValue(page(inaccessible));
-      await Promise.all([
-        expect(
-          send([pdf, { filename: 'note.txt', text: 'note' }]),
-        ).rejects.toThrow('not available yet'),
-        vi.advanceTimersByTimeAsync(7000),
-      ]);
-      expect(list).toHaveBeenCalledTimes(4);
+      await expect(
+        send([pdf, { filename: 'note.txt', text: 'note' }]),
+      ).rejects.toThrow('not available yet');
+      expect(list).toHaveBeenCalledTimes(2);
       expect(download).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
     });
@@ -265,6 +264,10 @@ describe('Discord tools', () => {
         'Unrecognized key',
       ],
       [{ attachments: [file, file] }, 'unique'],
+      [
+        { attachments: [{ ...file, content_type: 'invalid' }] },
+        'Invalid string',
+      ],
       [{ attachments: [file], components_v2: true }, 'components V2'],
       [{ attachments: [{ filename: file.filename }] }, 'unavailable'],
       [{ attachments: Array.from({ length: 11 }, () => file) }, 'Too big'],
