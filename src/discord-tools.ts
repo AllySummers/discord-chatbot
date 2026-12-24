@@ -23,12 +23,6 @@ import {
   modalsSchema,
   type StoredModal,
 } from './components.ts';
-// oxlint-disable-next-line import/extensions -- provisioning runs TypeScript directly
-import {
-  attachmentsSchema,
-  buildAttachmentFiles,
-  type LoadOutputFiles,
-} from './discord-attachments.ts';
 // oxlint-disable-next-line import/extensions -- native Node runs provisioning directly
 import { DiscordToolError } from './discordkit-rest.ts';
 import type { ScheduledTask } from './scheduling';
@@ -86,11 +80,34 @@ interface ToolContext {
   };
   userId?: string;
   scheduled?: boolean;
-  loadOutputFiles?: LoadOutputFiles;
+  outputSession?: { client: Anthropic; id: string };
 }
 
 const messageIdSchema = z.string().regex(snowflake);
 const content = z.string().trim().min(1).max(1800);
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+
+const attachmentsSchema = z
+  .array(
+    z.strictObject({
+      filename: z
+        .string()
+        .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/)
+        .describe('Unique basename with extension; no directory or path.'),
+      text: z
+        .string()
+        .max(MAX_ATTACHMENT_BYTES)
+        .optional()
+        .describe(
+          'Exact UTF-8 file content for a text file. Omit to attach a file already written to /mnt/session/outputs/ in the current CMA session.',
+        ),
+    }),
+  )
+  .min(1)
+  .max(10)
+  .optional()
+  .describe('Up to 10 files, 8 MiB total. Use unique filenames.');
+
 const reactionSchema = z.strictObject({
   emoji,
   target_message: messageIdSchema.optional(),
@@ -114,6 +131,137 @@ const tool = <Schema extends z.ZodObject>(definition: {
     return definition.execute(context, parsed.data);
   },
 });
+
+// Output filenames are resolved only in the server-owned channel session.
+const findSessionOutputs = async (
+  { client, id }: NonNullable<ToolContext['outputSession']>,
+  filenames: string[],
+) => {
+  // CMA may publish generated files a few seconds after the tool pause.
+  /* oxlint-disable eslint/no-await-in-loop -- Poll the current session. */
+  for (const delay of [0, 1000, 2000, 4000]) {
+    if (delay) {
+      // oxlint-disable-next-line promise/avoid-new -- Workers use callback-based timers.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, delay);
+      });
+    }
+    const page = await client.beta.files.list({
+      scope_id: id,
+      betas: ['managed-agents-2026-04-01'],
+      limit: 1000,
+    });
+    if (page.next_page) {
+      throw new DiscordToolError('Too many session files to resolve safely.');
+    }
+    const matches = filenames.map((filename) => {
+      const files = page.data.filter(
+        (file) =>
+          file.filename === filename &&
+          file.downloadable === true &&
+          file.scope?.type === 'session' &&
+          file.scope.id === id,
+      );
+      if (files.length > 1) {
+        throw new DiscordToolError(
+          `Multiple outputs named ${filename}. Copy the intended file to a unique filename in /mnt/session/outputs/.`,
+        );
+      }
+      return files[0];
+    });
+    if (matches.every((file) => file !== undefined)) {
+      return matches;
+    }
+  }
+  /* oxlint-enable eslint/no-await-in-loop */
+  throw new DiscordToolError(
+    'One or more output files are not available yet. Write them to /mnt/session/outputs/ with unique filenames and try again.',
+  );
+};
+
+const buildAttachmentFiles = async (
+  attachments: z.output<typeof attachmentsSchema>,
+  session?: ToolContext['outputSession'],
+) => {
+  if (!attachments) {
+    return;
+  }
+  if (
+    new Set(attachments.map(({ filename }) => filename)).size !==
+    attachments.length
+  ) {
+    throw new DiscordToolError('Attachment filenames must be unique.');
+  }
+  const blobs = new Map<string, Blob>();
+  const outputNames: string[] = [];
+  let remaining = MAX_ATTACHMENT_BYTES;
+  for (const { filename, text } of attachments) {
+    if (text === undefined) {
+      outputNames.push(filename);
+      continue;
+    }
+    const blob = new Blob([text], {
+      type: filename.endsWith('.json')
+        ? 'application/json'
+        : 'text/plain;charset=utf-8',
+    });
+    if (blob.size === 0 || blob.size > remaining) {
+      throw new DiscordToolError(
+        'Attachments must be non-empty and at most 8 MiB in total.',
+      );
+    }
+    remaining -= blob.size;
+    blobs.set(filename, blob);
+  }
+  if (outputNames.length) {
+    if (!session) {
+      throw new DiscordToolError('CMA output attachments are unavailable.');
+    }
+    try {
+      const outputs = await findSessionOutputs(session, outputNames);
+      // Check the entire upload budget before downloading any output.
+      if (
+        outputs.some(
+          ({ size_bytes }) =>
+            !Number.isSafeInteger(size_bytes) || size_bytes <= 0,
+        ) ||
+        outputs.reduce((size, file) => size + file.size_bytes, 0) > remaining
+      ) {
+        throw new DiscordToolError(
+          'Attachments must be non-empty and at most 8 MiB in total.',
+        );
+      }
+      for (const file of outputs) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- Bound Worker memory.
+        const response = await session.client.files.download(file.id);
+        // oxlint-disable-next-line eslint/no-await-in-loop
+        const blob = await response.blob();
+        if (blob.size !== file.size_bytes) {
+          throw new DiscordToolError('Downloaded output file size mismatch.');
+        }
+        blobs.set(file.filename, blob);
+      }
+    } catch (error) {
+      if (error instanceof DiscordToolError) {
+        throw error;
+      }
+      throw new DiscordToolError(
+        'Could not retrieve the requested CMA output files.',
+      );
+    }
+  }
+  return attachments.map(({ filename }) => {
+    const blob = blobs.get(filename);
+    if (!blob) {
+      throw new DiscordToolError('Attachment could not be prepared.');
+    }
+    return {
+      filename,
+      content: blob,
+      contentType: blob.type || 'application/octet-stream',
+    };
+  });
+};
 
 const resolveChannel = async (
   context: ToolContext,
@@ -292,7 +440,7 @@ const tools = {
       }
       const files = await buildAttachmentFiles(
         args.attachments,
-        context.loadOutputFiles,
+        context.outputSession,
       );
       const built = await buildComponents(
         args.components,

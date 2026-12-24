@@ -1,8 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type Anthropic from '@anthropic-ai/sdk';
 import { discord, DiscordAPIError } from '@discordkit/client';
-import type { LoadOutputFiles } from '../src/discord-attachments';
-import { isDiscordWrite, runDiscordTool } from '../src/discord-tools';
-import { DiscordToolError } from '../src/discordkit-rest';
+import { runDiscordTool } from '../src/discord-tools';
 
 const guild = '100000000000000001';
 const origin = '100000000000000002';
@@ -88,155 +87,196 @@ describe('Discord tools', () => {
     expect((multipart as FormData).get('files[0]')).toBeInstanceOf(Blob);
   });
 
-  it('sends an attachment-only UTF-8 export beyond the message content limit', async () => {
+  it('sends an attachment-only export without trimming or applying the chat length limit', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValue(Response.json({ id: message }));
     vi.stubGlobal('fetch', fetchMock);
-    const text = `${JSON.stringify([{ message: '🦆'.repeat(2000) }])}\n`;
+    const text = `["${'🦆'.repeat(2000)}"]\n`;
     await expect(
       run('discord_send_message', {
         attachments: [{ filename: 'history.json', text }],
       }),
     ).resolves.toEqual({ message_id: message });
-    expect(isDiscordWrite('discord_send_message')).toBe(true);
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      `https://discord.com/api/v10/channels/${origin}/messages`,
-      expect.objectContaining({ method: 'POST' }),
-    );
-    const multipart = fetchMock.mock.calls[0]?.[1]?.body as FormData;
-    expect(multipart).toBeInstanceOf(FormData);
-    expect(JSON.parse(String(multipart.get('payload_json')))).toMatchObject({
-      allowed_mentions: { parse: ['users'], replied_user: false },
+    const form = fetchMock.mock.calls[0]?.[1]?.body as FormData;
+    const file = form.get('files[0]') as File;
+    expect(JSON.parse(String(form.get('payload_json')))).toMatchObject({
       nonce: expect.stringMatching(/^[a-f0-9]{24}$/),
       enforce_nonce: true,
+      allowed_mentions: { parse: ['users'], replied_user: false },
     });
     expect(
-      JSON.parse(String(multipart.get('payload_json'))).content,
+      JSON.parse(String(form.get('payload_json'))).content,
     ).toBeUndefined();
-    const file = multipart.get('files[0]') as File;
     expect(file.name).toBe('history.json');
     expect(file.type).toBe('application/json');
     await expect(file.text()).resolves.toBe(text);
   });
 
-  it('attaches generated and inline files in order with a caption and reply', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json({ id: message }));
-    vi.stubGlobal('fetch', fetchMock);
-    const binary = new Uint8Array([0, 255, 1, 128]);
-    const loadOutputFiles = vi
-      .fn<LoadOutputFiles>()
-      .mockResolvedValue(
-        new Map([
-          [
-            'export.bin',
-            new Blob([binary], { type: 'application/octet-stream' }),
-          ],
-        ]),
-      );
-    await runDiscordTool(
-      {
-        guildId: guild,
-        currentChannel: target,
-        triggeringMessage: trigger,
-        callId: 'test-call',
-        scheduled: true,
-        loadOutputFiles,
-      },
-      'discord_send_message',
-      {
-        content: 'Files',
-        reply_to: trigger,
-        attachments: [
-          { filename: 'export.bin' },
-          { filename: 'readme.txt', text: '  notes\n' },
-        ],
-      },
-    );
-    expect(loadOutputFiles).toHaveBeenCalledExactlyOnceWith(
-      ['export.bin'],
-      8 * 1024 * 1024 - 8,
-    );
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      `https://discord.com/api/v10/channels/${target}/messages`,
-      expect.objectContaining({ method: 'POST' }),
-    );
-    const multipart = fetchMock.mock.calls[0]?.[1]?.body as FormData;
-    expect(JSON.parse(String(multipart.get('payload_json')))).toMatchObject({
-      content: 'Files',
-      message_reference: { message_id: trigger, fail_if_not_exists: true },
-      allowed_mentions: { parse: [], replied_user: false },
-      enforce_nonce: true,
-    });
-    const first = multipart.get('files[0]') as File;
-    const second = multipart.get('files[1]') as File;
-    expect(first.name).toBe('export.bin');
-    expect(new Uint8Array(await first.arrayBuffer())).toEqual(binary);
-    expect(second.name).toBe('readme.txt');
-    await expect(second.text()).resolves.toBe('  notes\n');
-  });
-
-  it('rejects invalid attachment requests before calling Discord', async () => {
-    const fetchMock = vi.fn<typeof fetch>();
-    vi.stubGlobal('fetch', fetchMock);
-    const cases = [
-      {},
-      { attachments: [] },
-      { attachments: [{ filename: '../secret.txt', text: 'test' }] },
-      { attachments: [{ filename: 'a.txt', text: '' }] },
-      {
-        attachments: [
-          { filename: 'a.txt', text: 'a', url: 'https://example.com' },
-        ],
-      },
-      {
-        attachments: [
-          { filename: 'a.txt', text: 'a' },
-          { filename: 'a.txt', text: 'b' },
-        ],
-      },
-      { attachments: [{ filename: 'a.txt', text: 'a' }], components_v2: true },
-      { attachments: [{ filename: 'a.txt' }] },
-      {
-        attachments: Array.from({ length: 11 }, (_, index) => ({
-          filename: `${index}.txt`,
-          text: 'a',
-        })),
-      },
-      {
-        attachments: [
-          { filename: 'a.txt', text: 'é'.repeat(4 * 1024 * 1024 + 1) },
-        ],
-      },
+  describe('generated file attachments', () => {
+    const output = {
+      id: 'file_output',
+      filename: 'report.pdf',
+      size_bytes: 3,
+      downloadable: true,
+      scope: { type: 'session', id: 'session' },
+    };
+    const inaccessible = [
+      { ...output, id: 'foreign', scope: { type: 'session', id: 'other' } },
+      { ...output, id: 'upload', downloadable: false },
+      { ...output, id: 'unscoped', scope: undefined },
     ];
-    for (const args of cases) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- Verify each invalid request.
-      await expect(run('discord_send_message', args)).rejects.toBeInstanceOf(
-        DiscordToolError,
+    const pdf = { filename: output.filename };
+    const page = (data: object[]) => ({ data, next_page: null });
+    const binary = new Uint8Array([0, 255, 128]);
+    const setup = () => {
+      const list = vi
+        .fn<() => Promise<ReturnType<typeof page>>>()
+        .mockResolvedValue(page([output]));
+      const download = vi
+        .fn<(id: string) => Promise<Response>>()
+        .mockImplementation(
+          async () =>
+            new Response(binary, {
+              headers: { 'content-type': 'application/pdf' },
+            }),
+        );
+      const client = {
+        beta: { files: { list } },
+        files: { download },
+      } as unknown as Anthropic;
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(Response.json({ id: message }));
+      vi.stubGlobal('fetch', fetchMock);
+      const send = (attachments: object[] = [pdf]) =>
+        runDiscordTool(
+          {
+            guildId: guild,
+            currentChannel: target,
+            triggeringMessage: trigger,
+            scheduled: true,
+            outputSession: { client, id: 'session' },
+          },
+          'discord_send_message',
+          { content: 'Files', reply_to: trigger, attachments },
+        );
+      return { list, download, fetchMock, send };
+    };
+    afterEach(() => vi.useRealTimers());
+
+    it('waits for the scoped output, then uploads binary and text files in order as a reply', async () => {
+      vi.useFakeTimers();
+      const { list, download, fetchMock, send } = setup();
+      list
+        .mockResolvedValueOnce(page(inaccessible))
+        .mockResolvedValueOnce(page([...inaccessible, output]));
+      const pending = send([
+        pdf,
+        { filename: 'readme.txt', text: '  notes\n' },
+      ]);
+      await vi.advanceTimersByTimeAsync(1000);
+      await expect(pending).resolves.toEqual({ message_id: message });
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope_id: 'session',
+          betas: ['managed-agents-2026-04-01'],
+        }),
       );
-    }
-    expect(fetchMock).not.toHaveBeenCalled();
+      expect(download).toHaveBeenCalledExactlyOnceWith(output.id);
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+        `https://discord.com/api/v10/channels/${target}/messages`,
+        expect.objectContaining({ method: 'POST' }),
+      );
+      const form = fetchMock.mock.calls[0]?.[1]?.body as FormData;
+      expect(JSON.parse(String(form.get('payload_json')))).toMatchObject({
+        content: 'Files',
+        message_reference: { message_id: trigger, fail_if_not_exists: true },
+        allowed_mentions: { parse: [], replied_user: false },
+      });
+      const first = form.get('files[0]') as File;
+      const second = form.get('files[1]') as File;
+      expect(first.name).toBe('report.pdf');
+      expect(first.type).toBe('application/pdf');
+      expect(new Uint8Array(await first.arrayBuffer())).toEqual(binary);
+      expect(second.name).toBe('readme.txt');
+      await expect(second.text()).resolves.toBe('  notes\n');
+    });
+
+    it('does not download out-of-scope files or send a partial message when the output never appears', async () => {
+      vi.useFakeTimers();
+      const { list, download, fetchMock, send } = setup();
+      list.mockResolvedValue(page(inaccessible));
+      await Promise.all([
+        expect(
+          send([pdf, { filename: 'note.txt', text: 'note' }]),
+        ).rejects.toThrow('not available yet'),
+        vi.advanceTimersByTimeAsync(7000),
+      ]);
+      expect(list).toHaveBeenCalledTimes(4);
+      expect(download).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects ambiguous names or over-budget outputs before downloading', async () => {
+      const { list, download, fetchMock, send } = setup();
+      list.mockResolvedValueOnce(
+        page([output, { ...output, id: 'duplicate' }]),
+      );
+      await expect(send()).rejects.toThrow('Multiple outputs');
+      const large = { ...output, size_bytes: 4 * 1024 * 1024 };
+      list.mockResolvedValueOnce(
+        page([large, { ...large, id: 'second', filename: 'second.pdf' }]),
+      );
+      await expect(
+        send([
+          pdf,
+          { filename: 'second.pdf' },
+          { filename: 'note.txt', text: 'x' },
+        ]),
+      ).rejects.toThrow('8 MiB');
+      expect(download).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('does not send a file with mismatched downloaded size', async () => {
+      const { download, fetchMock, send } = setup();
+      download.mockResolvedValueOnce(new Response('bad size'));
+      await expect(send()).rejects.toThrow('size mismatch');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 
-  it('does not send a partial message when an output is missing', async () => {
+  it('rejects invalid attachments before sending a message', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchMock);
-    await expect(
-      runDiscordTool(
-        {
-          guildId: guild,
-          currentChannel: origin,
-          triggeringMessage: trigger,
-          loadOutputFiles: vi
-            .fn<LoadOutputFiles>()
-            .mockRejectedValue(new Error('Unavailable')),
-        },
-        'discord_send_message',
-        { content: 'Here it is', attachments: [{ filename: 'missing.pdf' }] },
-      ),
-    ).rejects.toThrow('Unavailable');
+    const file = { filename: 'a.txt', text: 'a' };
+    const cases = [
+      [{}, 'Provide content'],
+      [{ attachments: [] }, 'Too small'],
+      [
+        { attachments: [{ ...file, filename: '../secret.txt' }] },
+        'Invalid string',
+      ],
+      [{ attachments: [{ ...file, text: '' }] }, 'non-empty'],
+      [
+        { attachments: [{ ...file, url: 'https://example.com' }] },
+        'Unrecognized key',
+      ],
+      [{ attachments: [file, file] }, 'unique'],
+      [{ attachments: [file], components_v2: true }, 'components V2'],
+      [{ attachments: [{ filename: file.filename }] }, 'unavailable'],
+      [{ attachments: Array.from({ length: 11 }, () => file) }, 'Too big'],
+      [
+        { attachments: [{ ...file, text: 'é'.repeat(4 * 1024 * 1024 + 1) }] },
+        '8 MiB',
+      ],
+    ] as const;
+    for (const [args, error] of cases) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- Evaluate each boundary case.
+      await expect(run('discord_send_message', args)).rejects.toThrow(error);
+    }
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
