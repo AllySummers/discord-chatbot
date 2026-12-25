@@ -1,6 +1,6 @@
 # Discord + Cloudflare Think
 
-Experimental single-persona Worker, **not live-tested**. This branch deploys to the same `duckpond` Worker and `duckpond.ay.ms` domain as `main`, so deploying one replaces the other (see [Switching with main](#switching-with-main)). The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. **Only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
+Single-persona Discord bot, **not live-tested**. It deploys to the `duckpond` Worker at `duckpond.ay.ms`. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. **Only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
 
 ```text
 Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
@@ -11,12 +11,12 @@ Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
                                              `-- Agent Scheduler -> durable callbacks
 ```
 
-## Manual setup (later)
+## Manual setup
 
-1. Stop the Gateway before deploying over `main`, and keep one bot token per Worker. Enable Message Content Intent, View Channel, Read Message History, Send Messages, Add Reactions, Attach Files and Send Messages in Threads as needed.
+1. Keep one bot token per Worker. Enable Message Content Intent, View Channel, Read Message History, Send Messages, Add Reactions, Attach Files and Send Messages in Threads as needed.
 2. `cp .env.example .env.config` and fill in application/bot ID, guild ID and `DISCORD_CHANNEL_IDS` (comma-separated IDs). Optionally set `DISCORD_OWNER_ID` for recognition, not extra permissions. All three channel lists default to empty. Allowlist only ordinary guild text channels with a suitable shared audience. A public thread needs **both its own ID and its text parent** on the allowlist. DMs, private threads, forums and channels with explicit view/history denials are unsupported.
 3. `DISCORD_AMBIENT_CHANNEL_IDS` opts specific allowed IDs into ambient inference. `DISCORD_SHARED_CHANNEL_IDS` is a separate optional subset: **all** listed channels/threads can read one another. Leave blank for current-channel-only reads. Set it only after verifying identical audiences and history permissions. This is an operator assertion, not requester-aware Discord permission calculation. Recheck after permission changes. Don't reuse storage across audiences: previously read content may remain in transcripts, files and summaries.
-4. Put only `DISCORD_BOT_TOKEN` and a different random `GATEWAY_ADMIN_SECRET` (at least 32 characters) in ignored `.dev.vars` for local use and `.env.deploy` for deployment. For Claude, store your Anthropic key in AI Gateway, not in these files (see [Model and limits](#model-and-limits)). Never put secrets in `.env.config` or the prompt. `main` reads the same `.env.config` and `.env.deploy`, so keep its `CMA_*` settings and secrets in them.
+4. Put only `DISCORD_BOT_TOKEN` and a different random `GATEWAY_ADMIN_SECRET` (at least 32 characters) in ignored `.dev.vars` for local use and `.env.deploy` for deployment. For Claude, store your Anthropic key in AI Gateway, not in these files (see [Model and limits](#model-and-limits)). Never put secrets in `.env.config` or the prompt.
 
 ```sh
 mise install
@@ -25,28 +25,12 @@ mise run typecheck
 mise run lint
 mise run build             # cf build
 mise run dev               # cf dev; bindings can still reach paid services
-# Only after checking Cloudflare account and billing, and stopping the Gateway:
+# Only after checking Cloudflare account and billing:
 mise run deploy --dry-run  # cf deploy --dry-run
 mise run deploy            # cf deploy --secrets-file .env.deploy
 ```
 
-Authenticate the **cf** CLI before deployment. The Gateway starts disabled. On the new origin, `GET /health` is public. Use `POST /admin/gateway/start`, `/status` or `/stop` under that same prefix, with `Authorization: Bearer <GATEWAY_ADMIN_SECRET>`. No public agent router, chat, webhook or tool endpoints. Stopping the Gateway does not cancel scheduled or already accepted work. See [Gateway recovery](docs/gateway.md) and the [future smoke checklist](docs/discord-smoke.md).
-
-## Switching with main
-
-Both directions use the same steps, so that nothing is mid-reply during the swap:
-
-1. `POST https://duckpond.ay.ms/admin/gateway/stop` with `Authorization: Bearer <GATEWAY_ADMIN_SECRET>`.
-2. Check out the branch to deploy and run `mise run deploy`. On `main` this also updates the Claude Managed Agents agent.
-3. `POST https://duckpond.ay.ms/admin/gateway/start` with the same header.
-
-Nothing is imported between the two. While this branch is live:
-
-- Memory starts blank. `main` keeps its memory in Claude, and the Worker keeps the record of which channel uses which.
-- `main`'s scheduled reminders are not sent. One that comes due is postponed an hour at a time, to be sent late after `main` is back.
-- It answers only in the channels in `DISCORD_CHANNEL_IDS`.
-
-The `ChannelScheduler`, `IngressAgent` and `ChatSdkStateAgent` classes exist only to keep `main`'s stored data. Deleting one would delete that data. A round trip has not been tested.
+Authenticate the **cf** CLI before deployment. On a new Worker the Gateway starts disabled; later deploys leave it on or off as it was. `GET /health` is public. Use `POST /admin/gateway/start`, `/status` or `/stop` with `Authorization: Bearer <GATEWAY_ADMIN_SECRET>`. No public agent router, chat, webhook or tool endpoints. Stopping the Gateway does not cancel scheduled or already accepted work. See [Gateway recovery](docs/gateway.md) and the [smoke checklist](docs/discord-smoke.md).
 
 ## Model and limits
 
@@ -66,13 +50,13 @@ Verify streaming, tool schemas and context length with the chosen model. All mod
 
 Per conversation: 6 explicit admissions/minute, 300/day, at most 10 queued or running; ambient 1/minute, 30/day, two-second collection window, two-minute post-write cooldown, no admission while busy. The latest 20 events are bounded locally; at most four short recent excerpts from ten minutes accompany a trigger. No separate classifier. Skipped events don't themselves trigger inference, but excerpts may appear later. Silent turns still cost money.
 
-Turns have a 15-minute deadline from admission, 40 model steps, 8,192 output tokens per generation including thinking, no model retries requested, 20 custom calls and 6 writes (including scheduling; typing is separate from writes). Built-in tools and MCP tools are not custom calls. Compaction at 32,000 estimated tokens retains about 8,000 recent tokens and makes an additional bounded model request. Recovery, storage, Dynamic Workers and scheduled turns may incur costs. **No equivalent of the old $0.25 session cap**: configure provider/account limits and monitor usage before enabling ambient participation.
+Turns have a 15-minute deadline from admission, 40 model steps, 8,192 output tokens per generation including thinking, no model retries requested, 20 custom calls and 6 writes (including scheduling; typing is separate from writes). Built-in tools and MCP tools are not custom calls. Compaction at 32,000 estimated tokens retains about 8,000 recent tokens and makes an additional bounded model request. Recovery, storage, Dynamic Workers and scheduled turns may incur costs. **There is no spending cap per conversation**: configure provider/account limits and monitor usage before enabling ambient participation.
 
 ## Tools and persistence
 
 All 20 custom tools are registered with Think via AI SDK tool definitions. Their Zod input schemas are advertised before transformations; dispatch performs validation. Each write targets the triggering channel. No host shell, Linux container or personal connectors; the shell below is an in-Worker imitation.
 
-**Web access** uses the Agents SDK's `web_search` and `web_fetch` tools, which work with every model. They have no domain list or per-turn cap of their own, and don't count towards the custom call limit; the 10-step turn limit still applies. Search goes to Exa through the `default` gateway, at $7 (USD) per 1,000 searches from AI Gateway credits, which needs **Unified Billing for third-party providers** on. To be billed by Exa instead, add your Exa key under **Provider Keys** with the alias `default`; no code change. `web_fetch` reads public pages from the Worker and refuses private and local hosts by default. Web content is untrusted and can try to steer the bot.
+**Web access** uses the Agents SDK's `web_search` and `web_fetch` tools, which work with every model. They have no domain list or per-turn cap of their own, and don't count towards the custom call limit; the 40-step turn limit still applies. Search goes to Exa through the `default` gateway, at $7 (USD) per 1,000 searches from AI Gateway credits, which needs **Unified Billing for third-party providers** on. To be billed by Exa instead, add your Exa key under **Provider Keys** with the alias `default`; no code change. `web_fetch` reads public pages from the Worker and refuses private and local hosts by default. Web content is untrusted and can try to steer the bot.
 
 | Tools                                                                                            | Scope                                                                                                                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -89,7 +73,7 @@ Regular posts allow user mentions only. No automatic reply pings, role or everyo
 
 **Attachments** on an admitted message, on the message it replies to, and from modal uploads are downloaded by the Worker into `/workspace/attachments/<message ID>/`. The model gets the path, never the token-bearing Discord URL. Only `cdn.discordapp.com` is fetched, up to 20 MiB per file. `read` shows images and PDFs up to 3.5 MiB to capable models; larger ones are saved but can't be viewed. Files are shared by the channel and removed once their message is 7 days old, on a later message there. Deleting the Discord message does not remove the copy sooner. Attachments on messages read from history are listed by name only.
 
-**Memory** is a 1,000-token writable SQLite context block per conversation, not per user or guild. Address the bot with `remember ...`, `correct memory ...`, `update memory ...` or `forget ...` directly after the mention or in a reply. A trusted prefix check gates `set_context`; no ambient, interaction or scheduled edits. Anyone in scope can request a change. This checks syntax, not intent, truth or sensitivity. Content selection and not storing sensitive information are behavioural rules, not privacy guarantees. Read-only instructions come from `prompts/agent.md` via Vite `?raw`. Changed blocks use `whenChanged: 'remind'` because the assembled prompt can be cached. For future trusted maintenance inside the class use `await this.context.load()`, `this.context.getBlock('memory')`, `await this.context.setBlock('memory', text)` (empty string to clear), and `await this.context.refreshSystemPrompt()`. No public admin API. Forgetting doesn't erase Discord messages, SQL receipts, historical prompts, compaction, workspace files or logs. No old history or memory is imported.
+**Memory** is a 1,000-token writable SQLite context block per conversation, not per user or guild. Address the bot with `remember ...`, `correct memory ...`, `update memory ...` or `forget ...` directly after the mention or in a reply. A trusted prefix check gates `set_context`; no ambient, interaction or scheduled edits. Anyone in scope can request a change. This checks syntax, not intent, truth or sensitivity. Content selection and not storing sensitive information are behavioural rules, not privacy guarantees. Read-only instructions come from `prompts/agent.md` via Vite `?raw`. Changed blocks use `whenChanged: 'remind'` because the assembled prompt can be cached. For future trusted maintenance inside the class use `await this.context.load()`, `this.context.getBlock('memory')`, `await this.context.setBlock('memory', text)` (empty string to clear), and `await this.context.refreshSystemPrompt()`. No public admin API. Forgetting doesn't erase Discord messages, SQL receipts, historical prompts, compaction, workspace files or logs.
 
 **Computer** provides persistent file tools in the same DO. Treat files as channel-shared, not a vault. `exec` has two backends, set up in [`src/workspace.ts`](src/workspace.ts).
 

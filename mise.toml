@@ -24,7 +24,7 @@ run = "cf dev"
 run = "cf build"
 
 [tasks.deploy]
-description = "Deploy the disposable Worker, or validate with --dry-run"
+description = "Deploy the Worker, or validate with --dry-run"
 usage = 'flag "--dry-run" help="Validate without deploying"'
 env.DISCORD_APPLICATION_ID = { required = true }
 env.DISCORD_GUILD_ID = { required = true }

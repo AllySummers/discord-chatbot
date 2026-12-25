@@ -8,7 +8,12 @@ export default defineConfig({
     domains: ['duckpond.ay.ms'],
     compatibilityDate: '2026-12-16',
     compatibilityFlags: ['nodejs_compat', 'fetch_redirect_error'],
-    observability: { enabled: false },
+    observability: {
+      enabled: true,
+      issues: { enabled: true },
+      logs: { enabled: true, headSamplingRate: 1, persist: true },
+      traces: { enabled: true },
+    },
     env: {
       DISCORD_GATEWAY: bindings.durableObject({
         worker,
@@ -38,10 +43,10 @@ export default defineConfig({
     exports: {
       DiscordGatewayDO: exports.durableObject({ storage: 'sqlite' }),
       Conversation: exports.durableObject({ storage: 'sqlite' }),
-      // Only `main` uses these. Keeping them keeps their stored data.
-      ChannelScheduler: exports.durableObject({ storage: 'sqlite' }),
-      IngressAgent: exports.durableObject({ storage: 'sqlite' }),
-      ChatSdkStateAgent: exports.durableObject({ storage: 'sqlite' }),
+      // Retired classes. Deploying this permanently deletes their stored data.
+      ChannelScheduler: exports.durableObject({ state: 'deleted' }),
+      IngressAgent: exports.durableObject({ state: 'deleted' }),
+      ChatSdkStateAgent: exports.durableObject({ state: 'deleted' }),
     },
   },
 });
