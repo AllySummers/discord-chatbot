@@ -1,29 +1,16 @@
 import * as z from 'zod';
 import type { Env } from './env';
 
-export const channelIds = (value = '') =>
-  value
-    .split(',')
-    .map((id) => id.trim())
-    .filter(Boolean);
-
 export const snowflakePattern = /^\d{17,20}$/;
 
 export const snowflake = (value: unknown): value is string =>
   typeof value === 'string' && snowflakePattern.test(value);
 
-export const allowedChannel = (env: Env, guildId: string, channelId: string) =>
+/** Discord's own permissions decide which channels in the server the bot gets. */
+export const inServer = (env: Env, guildId: string, channelId: string) =>
   snowflake(guildId) &&
   guildId === env.DISCORD_GUILD_ID &&
-  snowflake(channelId) &&
-  channelIds(env.DISCORD_CHANNEL_IDS).includes(channelId);
-
-export const readableChannels = (env: Env, current: string) => {
-  const shared = channelIds(env.DISCORD_SHARED_CHANNEL_IDS);
-  return shared.includes(current)
-    ? shared.filter((id) => allowedChannel(env, env.DISCORD_GUILD_ID, id))
-    : [current];
-};
+  snowflake(channelId);
 
 const gatewayAttachment = z.object({
   id: z.string(),

@@ -20,14 +20,13 @@ import {
   saveAttachments,
 } from './attachments';
 import type { StoredModal } from './components';
-import { discordTools, fixedMessageCall, verifyChannel } from './discord-tools';
+import { discordTools, fixedMessageCall } from './discord-tools';
 import type { Env } from './env';
 import { Executions, turnMetadata, type DiscordTurn } from './executions';
 import { GITHUB_SERVER, GITHUB_URL, githubTools } from './github';
 import { generationOptions, loadModel, modelFor, saveModel } from './model';
 import {
-  allowedChannel,
-  channelIds,
+  inServer,
   memoryCommand,
   snowflake,
   type ChannelMessage,
@@ -194,19 +193,11 @@ export class Conversation extends Think<Env> {
 
   private checkScope(guildId: string, channelId: string) {
     if (
-      !allowedChannel(this.env, guildId, channelId) ||
+      !inServer(this.env, guildId, channelId) ||
       this.name !== `${guildId}:${channelId}`
     ) {
       throw new Error('Invalid conversation scope.');
     }
-  }
-
-  private verifyScope(channelId: string) {
-    return verifyChannel(
-      this.env.DISCORD_GUILD_ID,
-      channelId,
-      channelIds(this.env.DISCORD_CHANNEL_IDS),
-    );
   }
 
   // In Think 0.26 both IDs are the durable harness operationId, including
@@ -233,7 +224,6 @@ export class Conversation extends Think<Env> {
 
   public override async beforeTurn(ctx: TurnContext) {
     const turn = await this.running(ctx.requestId);
-    await this.verifyScope(turn.channelId);
     const timeout = turn.deadline - Date.now();
     if (timeout <= 0) {
       throw new Error('Expired Discord turn.');
@@ -447,7 +437,6 @@ export class Conversation extends Think<Env> {
         mode: task.mode,
       },
     };
-    await this.verifyScope(task.channelId);
     if (task.mode === 'message') {
       const result = await this.executions.run(
         this.metadata(message, task.sourceMessageId),
@@ -478,7 +467,6 @@ export class Conversation extends Think<Env> {
     if (this.seen(message.id)) {
       return;
     }
-    await this.verifyScope(message.channelId);
     const now = Date.now();
     if (now - this.lastAttachmentPrune >= MINUTE * 60) {
       this.lastAttachmentPrune = now;
@@ -507,9 +495,6 @@ export class Conversation extends Think<Env> {
     );
     if (!message.explicit) {
       if (
-        !channelIds(this.env.DISCORD_AMBIENT_CHANNEL_IDS).includes(
-          message.channelId,
-        ) ||
         this.limited('ambient', now) ||
         (
           await this.listSubmissions({
@@ -582,7 +567,7 @@ export class Conversation extends Think<Env> {
       .one();
     return (
       counts.recent >= (ambient ? 1 : 6) ||
-      counts.daily >= (ambient ? 30 : 300) ||
+      (!ambient && counts.daily >= 300) ||
       (ambient && now - (this.executions.lastWrite() ?? 0) < 2 * MINUTE)
     );
   }

@@ -38,7 +38,6 @@ const setup = () => {
   const env = {
     DISCORD_BOT_TOKEN: 'test',
     DISCORD_APPLICATION_ID: '100000000000000006',
-    DISCORD_CHANNEL_IDS: turn.channelId,
   } as Env;
   // These tests supply their own tool, so none uses the host callbacks.
   const host = {} as ConstructorParameters<typeof Executions>[2];

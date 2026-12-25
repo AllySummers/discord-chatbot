@@ -44,13 +44,6 @@ export default defineConfig({
         process.env.DISCORD_APPLICATION_ID ?? '',
       ),
       DISCORD_GUILD_ID: bindings.text(process.env.DISCORD_GUILD_ID ?? ''),
-      DISCORD_CHANNEL_IDS: bindings.text(process.env.DISCORD_CHANNEL_IDS ?? ''),
-      DISCORD_SHARED_CHANNEL_IDS: bindings.text(
-        process.env.DISCORD_SHARED_CHANNEL_IDS ?? '',
-      ),
-      DISCORD_AMBIENT_CHANNEL_IDS: bindings.text(
-        process.env.DISCORD_AMBIENT_CHANNEL_IDS ?? '',
-      ),
       DISCORD_OWNER_ID: bindings.text(process.env.DISCORD_OWNER_ID ?? ''),
     },
     exports: {
