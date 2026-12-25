@@ -35,11 +35,12 @@ export default defineConfig({
       }),
       AI: bindings.ai(),
       LOADER: bindings.workerLoader(),
-      MODEL_ID: bindings.text(
-        process.env.MODEL_ID ?? '@cf/deepseek-ai/deepseek-v4.1-flash-1017',
-      ),
-      OPENAI_BASE_URL: bindings.text(endpoint),
-      ...(endpoint && { MODEL_API_KEY: bindings.secret() }),
+      // Bind these only when set: a bundled OpenAI provider reads
+      // OPENAI_BASE_URL at startup and rejects an empty string.
+      ...(endpoint && {
+        OPENAI_BASE_URL: bindings.text(endpoint),
+        MODEL_API_KEY: bindings.secret(),
+      }),
       DISCORD_BOT_TOKEN: bindings.secret(),
       GATEWAY_ADMIN_SECRET: bindings.secret(),
       DISCORD_APPLICATION_ID: bindings.text(

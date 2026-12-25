@@ -16,7 +16,7 @@ import type { StoredModal } from './components';
 import { discordTools, fixedMessageCall, verifyChannel } from './discord-tools';
 import type { Env } from './env';
 import { Executions, turnMetadata, type DiscordTurn } from './executions';
-import { modelFor } from './model';
+import { generationOptions, loadModel, modelFor, saveModel } from './model';
 import {
   allowedChannel,
   channelIds,
@@ -85,7 +85,15 @@ export class Conversation extends Think<Env> {
   }
 
   public override getModel() {
-    return modelFor(this.env);
+    return modelFor(this.env, loadModel(this.ctx.storage.kv));
+  }
+
+  /**
+   * Changes this conversation's model from its next turn. Omit the ID to follow
+   * the default. Nothing calls this yet; it is for a future command.
+   */
+  public selectModel(id?: string) {
+    saveModel(this.ctx.storage.kv, id);
   }
 
   public override configureSession(session: Session) {
@@ -94,10 +102,11 @@ export class Conversation extends Think<Env> {
         createCompactFunction({
           keepRecentTokens: 8000,
           summarize: async (input) => {
+            const id = loadModel(this.ctx.storage.kv);
             const result = await generateText({
-              model: this.getModel(),
+              ...generationOptions(id, 'summary'),
+              model: modelFor(this.env, id),
               prompt: input,
-              maxOutputTokens: 1500,
               maxRetries: 0,
               timeout: 60_000,
             });
@@ -114,7 +123,7 @@ export class Conversation extends Think<Env> {
         label: 'instructions',
         provider: {
           get: async () =>
-            `${prompt}\nBot ID: ${this.env.DISCORD_APPLICATION_ID}. Owner ID: ${this.env.DISCORD_OWNER_ID || 'not configured'}. Model: ${this.env.MODEL_ID}.`,
+            `${prompt}\nBot ID: ${this.env.DISCORD_APPLICATION_ID}. Owner ID: ${this.env.DISCORD_OWNER_ID || 'not configured'}. Model: ${loadModel(this.ctx.storage.kv)}.`,
         },
         whenChanged: 'remind',
       },
@@ -174,7 +183,8 @@ export class Conversation extends Think<Env> {
     if (timeout <= 0) {
       throw new Error('Expired Discord turn.');
     }
-    return { maxOutputTokens: 2048, maxRetries: 0, timeout };
+    const options = generationOptions(loadModel(this.ctx.storage.kv), 'reply');
+    return { ...options, maxRetries: 0, timeout };
   }
 
   public override async beforeToolCall(ctx: ToolCallContext) {

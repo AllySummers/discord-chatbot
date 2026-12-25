@@ -6,8 +6,7 @@ export interface Env {
   CONVERSATIONS: DurableObjectNamespace<Conversation>;
   AI: Ai;
   LOADER: WorkerLoader;
-  MODEL_ID: string;
-  OPENAI_BASE_URL: string;
+  OPENAI_BASE_URL?: string;
   MODEL_API_KEY?: string;
   DISCORD_BOT_TOKEN: string;
   GATEWAY_ADMIN_SECRET: string;
