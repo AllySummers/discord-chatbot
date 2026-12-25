@@ -33,15 +33,21 @@ const download = async ({ url, size }: Attachment) => {
   if (!response.ok || !response.body) {
     throw new Error('Download failed.');
   }
-  const bytes = new Uint8Array(size);
+  // Count the bytes received: the size Discord lists can be wrong.
+  const chunks: Uint8Array[] = [];
   let length = 0;
   for await (const chunk of response.body) {
-    // Throws if the file is longer than Discord said it was.
-    bytes.set(chunk, length);
     length += chunk.byteLength;
+    if (length > MAX_FILE_BYTES) {
+      throw new TooLargeError();
+    }
+    chunks.push(chunk);
   }
-  if (length !== size) {
-    throw new Error('Incomplete download.');
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
   }
   return bytes;
 };
@@ -71,7 +77,7 @@ export const saveAttachments = async (
       const path = `${directory}/${attachment.id}-${safeName(attachment.filename)}`;
       await files.mkdir(directory, { recursive: true });
       await files.writeFile(path, bytes);
-      saved.push({ ...details, path });
+      saved.push({ ...details, size: bytes.byteLength, path });
     } catch (error) {
       // Errors can quote the URL, so log only the kind.
       console.warn('discord: attachment not saved', {

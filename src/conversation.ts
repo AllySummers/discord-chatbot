@@ -81,6 +81,8 @@ export class Conversation extends Think<Env> {
         { timeout: 20_000 },
       ),
     readFile: (path) => this.readFile(path),
+    saveAttachments: (messageId, attachments) =>
+      saveAttachments(this.workspace.fs, messageId, attachments),
   });
 
   constructor(ctx: DurableObjectState, env: Env) {

@@ -20,6 +20,7 @@ const context = () => {
     saveModal: vi.fn<() => Promise<void>>(),
     createMemeboatMeme: vi.fn<ToolContext['createMemeboatMeme']>(),
     readFile: vi.fn<ToolContext['readFile']>(),
+    saveAttachments: vi.fn<ToolContext['saveAttachments']>(),
     schedules: {
       create: vi.fn<() => Promise<unknown>>(),
       list: vi.fn<() => Promise<unknown>>(),
@@ -88,6 +89,24 @@ const serveMeme = (imageUrl: string, type: string) => {
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
 };
+
+const messageId = '100000000000000006';
+// Serves the channel check and one message in the given channel.
+const serveMessage = (attachments: unknown[], channelId: string) =>
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>().mockImplementation(async (input) =>
+      channelLookup.test(String(input))
+        ? channel()
+        : Response.json({
+            id: messageId,
+            channel_id: channelId,
+            author: { id: '100000000000000005', username: 'someone' },
+            content: '',
+            attachments,
+          }),
+    ),
+  );
 
 describe('Discord tools', () => {
   afterEach(() => {
@@ -186,6 +205,41 @@ describe('Discord tools', () => {
       ['chart.png', 1],
       ['data.csv', 2],
     ]);
+  });
+
+  it('downloads the attachments of an earlier message', async () => {
+    const file = {
+      id: '100000000000000007',
+      filename: 'image.png',
+      size: 5,
+      url: 'https://cdn.discordapp.com/attachments/1/2/image.png?ex=secret',
+    };
+    serveMessage(
+      [{ ...file, content_type: 'image/png', proxy_url: file.url }],
+      '100000000000000002',
+    );
+    const ctx = context();
+    const saved = [{ filename: 'image.png', path: '/workspace/image.png' }];
+    ctx.saveAttachments.mockResolvedValue(saved);
+
+    await expect(
+      runTool('discord_get_attachments', { message: messageId }, ctx),
+    ).resolves.toEqual(saved);
+    expect(ctx.saveAttachments).toHaveBeenCalledWith(messageId, [
+      { ...file, content_type: 'image/png' },
+    ]);
+  });
+
+  it.each([
+    ['no attachments', '100000000000000002', []],
+    ['outside the requested channel', '100000000000000009', [{}]],
+  ])('downloads nothing: %s', async (error, channelId, attachments) => {
+    serveMessage(attachments, channelId);
+    const ctx = context();
+    await expect(
+      runTool('discord_get_attachments', { message: messageId }, ctx),
+    ).rejects.toThrow(error);
+    expect(ctx.saveAttachments).not.toHaveBeenCalled();
   });
 
   it('sends nothing when the files are too large together', async () => {

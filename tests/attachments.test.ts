@@ -82,16 +82,42 @@ describe('Discord attachments', () => {
     expect(JSON.stringify(saved)).not.toContain('https://');
   });
 
-  it('rejects a body that does not match the declared size', async () => {
+  it.each(['hi', 'longer than listed'])(
+    'saves all of "%s" when Discord lists the wrong size',
+    async (body) => {
+      const files = workspace();
+      serve(body);
+
+      const [saved] = await saveAttachments(files, message, [attachment]);
+
+      expect(saved).toMatchObject({ size: body.length });
+      expect(saved).not.toHaveProperty('error');
+      expect(files.writeFile).toHaveBeenCalledWith(
+        saved?.path,
+        new TextEncoder().encode(body),
+      );
+    },
+  );
+
+  it('stops a download that passes the limit despite a small listed size', async () => {
     silenceWarnings();
     const files = workspace();
-    serve('hi');
-    const [short] = await saveAttachments(files, message, [attachment]);
-    serve('much too long');
-    const [long] = await saveAttachments(files, message, [attachment]);
+    const cancel = vi.fn<() => void>();
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(8 * 1024 * 1024));
+      },
+      cancel,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(new Response(stream)),
+    );
 
-    expect(short?.error).toBe('Could not be downloaded.');
-    expect(long?.error).toBe('Could not be downloaded.');
+    const [saved] = await saveAttachments(files, message, [attachment]);
+
+    expect(saved?.error).toBe('Larger than the 20 MiB limit.');
+    expect(cancel).toHaveBeenCalledOnce();
     expect(files.writeFile).not.toHaveBeenCalled();
   });
 

@@ -35,7 +35,7 @@ export class Executions {
     private readonly env: Env,
     private readonly host: Pick<
       ToolContext,
-      'schedules' | 'createMemeboatMeme' | 'readFile'
+      'schedules' | 'createMemeboatMeme' | 'readFile' | 'saveAttachments'
     >,
   ) {
     configureDiscord(env.DISCORD_BOT_TOKEN);

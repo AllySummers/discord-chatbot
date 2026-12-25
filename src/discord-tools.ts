@@ -28,7 +28,7 @@ import {
   type StoredModal,
 } from './components';
 import { DiscordToolError } from './discordkit-rest';
-import { snowflakePattern } from './policy';
+import { snowflakePattern, type Attachment } from './policy';
 import type { ScheduledTask } from './scheduling';
 
 const discordLink =
@@ -88,6 +88,11 @@ export interface ToolContext {
   }>;
   /** Reads a file from the workspace or the sandbox. */
   readFile: (path: string) => Promise<ArrayBuffer>;
+  /** Saves files to the workspace. The result has paths, never Discord URLs. */
+  saveAttachments: (
+    messageId: string,
+    attachments: Attachment[],
+  ) => Promise<unknown>;
   schedules: {
     create: (task: ScheduledTask, at: string) => Promise<unknown>;
     list: () => Promise<unknown>;
@@ -98,6 +103,13 @@ export interface ToolContext {
 }
 
 const messageIdSchema = z.string().regex(snowflakePattern);
+const messageOrLink = z
+  .string()
+  .refine(
+    (id) => snowflakePattern.test(id) || Boolean(discordLink.exec(id)?.at(3)),
+    { error: 'Provide a valid message ID or Discord message link.' },
+  )
+  .describe('Message ID or Discord message link.');
 const content = z.string().trim().min(1).max(1800);
 const reactionSchema = z.strictObject({
   emoji,
@@ -216,7 +228,7 @@ const resolveChannel = async (
   return { channelId, messageId, metadata, guildId: context.guildId };
 };
 
-const summarizeMessage = (
+const checkMessageScope = (
   entry: Message,
   guildId: string,
   channelId: string,
@@ -229,6 +241,14 @@ const summarizeMessage = (
       'Discord returned a message outside the requested channel.',
     );
   }
+};
+
+const summarizeMessage = (
+  entry: Message,
+  guildId: string,
+  channelId: string,
+) => {
+  checkMessageScope(entry, guildId, channelId);
   return {
     id: entry.id,
     author: entry.author.globalName ?? entry.author.username,
@@ -245,7 +265,6 @@ const summarizeMessage = (
         filename,
         content_type: contentType,
         size,
-        unavailable: true,
       })),
     embeds: (entry.embeds ?? []).slice(0, 5).map(({ title, description }) => ({
       title,
@@ -742,14 +761,7 @@ const tools = {
       'Read one message in an authorised channel. Prefer a message link if supplied.',
     schema: z.strictObject({
       channel,
-      message: z
-        .string()
-        .refine(
-          (id) =>
-            snowflakePattern.test(id) || Boolean(discordLink.exec(id)?.at(3)),
-          { error: 'Provide a valid message ID or Discord message link.' },
-        )
-        .describe('Message ID or Discord message link.'),
+      message: messageOrLink,
     }),
     execute: async (context, args) => {
       const resolved = await resolveChannel(
@@ -764,6 +776,39 @@ const tools = {
         }),
         resolved.guildId,
         resolved.channelId,
+      );
+    },
+  }),
+  discord_get_attachments: tool({
+    description:
+      'Download the files attached to an earlier message in an authorised channel, or retry ones that failed. Each result has the workspace path to open with `read`, or an error.',
+    schema: z.strictObject({ channel, message: messageOrLink }),
+    execute: async (context, args) => {
+      const { channelId, guildId, messageId } = await resolveChannel(
+        context,
+        args.channel,
+        args.message,
+      );
+      const entry = await getChannelMessage({
+        channel: channelId,
+        message: messageId ?? args.message,
+      });
+      checkMessageScope(entry, guildId, channelId);
+      if (!entry.attachments?.length) {
+        throw new DiscordToolError('That message has no attachments.');
+      }
+      context.ensureActive();
+      return context.saveAttachments(
+        entry.id,
+        entry.attachments
+          .slice(0, 10)
+          .map(({ id, filename, size, url, contentType }) => ({
+            id,
+            filename: filename.slice(0, 256),
+            size,
+            url,
+            ...(contentType && { content_type: contentType }),
+          })),
       );
     },
   }),
