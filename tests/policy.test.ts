@@ -158,27 +158,72 @@ describe('Discord ingress policy', () => {
     ).toBe(false);
   });
 
+  const file = (id: string) => ({
+    id,
+    filename: 'photo.png',
+    size: 3,
+    content_type: 'image/png',
+    url: `https://cdn.discordapp.com/attachments/1/${id}/photo.png`,
+  });
+
   it('retains image-only message attachments', () => {
-    const attachment = {
-      id: '1',
-      filename: 'photo.png',
-      size: 3,
-      content_type: 'image/png',
-      url: 'https://cdn.discordapp.com/attachments/1/2/photo.png',
-    };
+    const attachment = file('100000000000000007');
     const parsed = parseMessage({
       ...human,
       content: '',
       attachments: [attachment],
     });
-    expect(parsed?.attachments).toEqual([
-      {
-        id: attachment.id,
-        filename: attachment.filename,
-        size: attachment.size,
-        content_type: attachment.content_type,
-        unavailable: true,
+    expect(parsed?.attachments).toEqual([attachment]);
+  });
+
+  it('includes the files of a message the bot is asked about in a reply', () => {
+    const quoted = file('100000000000000007');
+    const reply = {
+      ...human,
+      type: 19,
+      mentions: [{ id: bot }],
+      message_reference: { message_id: '100000000000000006' },
+      referenced_message: {
+        id: '100000000000000006',
+        channel_id: channel,
+        author: { id: user },
+        attachments: [quoted],
       },
+    };
+    expect(parseMessage(reply)?.attachments).toEqual([
+      { ...quoted, from_reply: true },
     ]);
+    // Replying to someone else without addressing the bot is not a request.
+    expect(
+      parseMessage({ ...reply, mentions: [] })?.attachments,
+    ).toBeUndefined();
+  });
+
+  it('keeps modal upload URLs out of the interaction text', () => {
+    const { id, ...upload } = file('100000000000000007');
+    const parsed = parseModalSubmission(
+      {
+        type: 'GATEWAY_INTERACTION_CREATE',
+        data: {
+          id: '100000000000000003',
+          token: 'token',
+          application_id: bot,
+          guild_id: guild,
+          channel_id: channel,
+          member: { user: { id: user } },
+          type: 5,
+          data: {
+            custom_id: 'bot:s:00000000-0000-0000-0000-000000000000',
+            components: [{ values: [id] }],
+            resolved: { attachments: { [id]: upload } },
+          },
+        },
+      },
+      env,
+    );
+    expect(parsed?.message.attachments).toEqual([{ id, ...upload }]);
+    expect(JSON.stringify(parsed?.message.interaction)).not.toContain(
+      upload.url,
+    );
   });
 });

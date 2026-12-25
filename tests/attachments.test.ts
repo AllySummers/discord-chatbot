@@ -1,0 +1,116 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { pruneAttachments, saveAttachments } from '../src/attachments';
+
+const message = '100000000000000003';
+const attachment = {
+  id: '100000000000000007',
+  filename: 'notes.txt',
+  size: 5,
+  url: 'https://cdn.discordapp.com/attachments/1/2/notes.txt?ex=secret',
+};
+
+type Files = Parameters<typeof pruneAttachments>[0];
+
+const workspace = (folders: string[] = []) => ({
+  mkdir: vi.fn<Files['mkdir']>().mockResolvedValue(),
+  writeFile: vi.fn<Files['writeFile']>().mockResolvedValue(),
+  readdir: vi
+    .fn<Files['readdir']>()
+    .mockResolvedValue(folders.map((name) => ({ name }) as never)),
+  rm: vi.fn<Files['rm']>().mockResolvedValue(),
+});
+
+const serve = (body: string) => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(body));
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+};
+
+const silenceWarnings = () =>
+  vi.spyOn(console, 'warn').mockReturnValue(undefined);
+
+describe('Discord attachments', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('saves a file and reports its path without the URL', async () => {
+    const files = workspace();
+    serve('hello');
+    const path = `/workspace/attachments/${message}/${attachment.id}-notes.txt`;
+
+    const saved = await saveAttachments(files, message, [attachment]);
+
+    expect(saved).toEqual([
+      { id: attachment.id, filename: 'notes.txt', size: 5, path },
+    ]);
+    expect(files.writeFile).toHaveBeenCalledWith(
+      path,
+      new TextEncoder().encode('hello'),
+    );
+  });
+
+  it('keeps a hostile filename inside the message folder', async () => {
+    serve('hello');
+    const [saved] = await saveAttachments(workspace(), message, [
+      { ...attachment, filename: '../../évil name.txt' },
+    ]);
+    expect(saved?.path).toBe(
+      `/workspace/attachments/${message}/${attachment.id}-.._.._évil_name.txt`,
+    );
+  });
+
+  it('fetches nothing from other hosts or for oversized files', async () => {
+    silenceWarnings();
+    const files = workspace();
+    const fetch = serve('hello');
+
+    const saved = await saveAttachments(files, message, [
+      { ...attachment, url: 'https://example.com/notes.txt' },
+      { ...attachment, url: 'http://cdn.discordapp.com/notes.txt' },
+      { ...attachment, size: 20 * 1024 * 1024 + 1 },
+    ]);
+
+    expect(saved.map(({ error }) => error)).toEqual([
+      'Could not be downloaded.',
+      'Could not be downloaded.',
+      'Larger than the 20 MiB limit.',
+    ]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(files.writeFile).not.toHaveBeenCalled();
+    expect(JSON.stringify(saved)).not.toContain('https://');
+  });
+
+  it('rejects a body that does not match the declared size', async () => {
+    silenceWarnings();
+    const files = workspace();
+    serve('hi');
+    const [short] = await saveAttachments(files, message, [attachment]);
+    serve('much too long');
+    const [long] = await saveAttachments(files, message, [attachment]);
+
+    expect(short?.error).toBe('Could not be downloaded.');
+    expect(long?.error).toBe('Could not be downloaded.');
+    expect(files.writeFile).not.toHaveBeenCalled();
+  });
+
+  it('removes only upload folders older than a week', async () => {
+    const epoch = 1_420_070_400_000;
+    const now = Date.parse('2026-12-25T00:00:00Z');
+    const snowflakeAt = (time: number) =>
+      String(BigInt(time - epoch) * 4_194_304n);
+    const old = snowflakeAt(now - 8 * 86_400_000);
+    const files = workspace([
+      old,
+      snowflakeAt(now - 6 * 86_400_000),
+      'evicted',
+    ]);
+
+    await pruneAttachments(files, now);
+
+    expect(files.rm.mock.calls).toEqual([
+      [`/workspace/attachments/${old}`, { recursive: true, force: true }],
+    ]);
+  });
+});

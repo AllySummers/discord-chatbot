@@ -25,6 +25,13 @@ export const readableChannels = (env: Env, current: string) => {
     : [current];
 };
 
+const gatewayAttachment = z.object({
+  id: z.string(),
+  filename: z.string(),
+  url: z.string(),
+  size: z.number(),
+  content_type: z.string().optional(),
+});
 const gatewayAuthor = z.object({
   id: z.unknown().optional(),
   username: z.unknown().optional(),
@@ -42,16 +49,7 @@ const gatewayMessage = z.object({
   }),
   member: z.object({ nick: z.unknown().optional() }).nullish(),
   content: z.unknown().optional(),
-  attachments: z
-    .array(
-      z.object({
-        id: z.string(),
-        filename: z.string(),
-        size: z.number(),
-        content_type: z.string().optional(),
-      }),
-    )
-    .optional(),
+  attachments: z.array(gatewayAttachment).optional(),
   timestamp: z.unknown().optional(),
   webhook_id: z.unknown().optional(),
   mentions: z.array(gatewayAuthor.nullish()).optional(),
@@ -67,6 +65,7 @@ const gatewayMessage = z.object({
       content: z.unknown().optional(),
       id: z.string().optional(),
       channel_id: z.string().optional(),
+      attachments: z.array(gatewayAttachment).optional(),
     })
     .nullish(),
 });
@@ -78,19 +77,27 @@ const gatewayEnvelope = z.object({
 const clipped = (value: unknown, max: number) =>
   typeof value === 'string' ? value.slice(0, max) : '';
 
+export interface Attachment {
+  id: string;
+  filename: string;
+  size: number;
+  content_type?: string;
+  /** Set when the file is on the message being replied to. */
+  from_reply?: boolean;
+  /** Carries an access token. Never show it to the model or log it. */
+  url?: string;
+  /** Where the file was saved in the workspace. */
+  path?: string;
+  error?: string;
+}
+
 export interface ChannelMessage {
   id: string;
   guildId: string;
   channelId: string;
   author: { id: string; name: string };
   text: string;
-  attachments?: Array<{
-    id: string;
-    filename: string;
-    unavailable: boolean;
-    size: number;
-    content_type?: string;
-  }>;
+  attachments?: Attachment[];
   timestamp: string;
   mentions: string[];
   reply: { id: string; authorId: string | null; text: string } | null;
@@ -102,13 +109,19 @@ export interface ChannelMessage {
     source_message_id?: string;
     source_message?: string;
     modal_submission?: unknown[];
-    unavailable_attachments?: Record<
-      string,
-      { filename: string; size: number; content_type?: string }
-    >;
   };
   scheduled?: { scheduleId: string; dueAt: string; mode: 'message' | 'agent' };
 }
+
+const listAttachments = (
+  files: Array<z.output<typeof gatewayAttachment>> = [],
+  fromReply = false,
+): Attachment[] =>
+  files.slice(0, 10).map((file) => ({
+    ...file,
+    filename: file.filename.slice(0, 256),
+    ...(fromReply && { from_reply: true }),
+  }));
 
 /**
  * The command must follow a leading bot mention or start a verified reply to
@@ -171,6 +184,11 @@ export const parseGatewayMessage = (
     match && snowflake(quoted?.author?.id) ? quoted.author.id : null;
   const explicit = mentions.includes(bot) || authorId === bot;
   const text = clipped(data.content, 2000);
+  // A reply often asks about the file it quotes, so include that too.
+  const attachments = [
+    ...listAttachments(data.attachments),
+    ...(match && explicit ? listAttachments(quoted?.attachments, true) : []),
+  ];
   if (!explicit && !text.trim() && !data.attachments?.length) {
     return;
   }
@@ -186,11 +204,7 @@ export const parseGatewayMessage = (
       ),
     },
     text,
-    attachments: data.attachments?.slice(0, 10).map((file) => ({
-      ...file,
-      filename: file.filename.slice(0, 256),
-      unavailable: true,
-    })),
+    ...(attachments.length && { attachments }),
     timestamp: clipped(data.timestamp, 40),
     mentions: mentions.slice(0, 20),
     reply: localReply
@@ -324,14 +338,7 @@ const modalSubmissionSchema = z.object({
       resolved: z
         .object({
           attachments: z
-            .record(
-              z.string(),
-              z.object({
-                filename: z.string(),
-                size: z.number(),
-                content_type: z.string().optional(),
-              }),
-            )
+            .record(z.string(), gatewayAttachment.omit({ id: true }))
             .optional(),
         })
         .optional(),
@@ -351,16 +358,24 @@ export const parseModalSubmission = (
   }
   const d = parsed.data.data;
   const message = interactionRequest(d, env);
-  const interaction = {
-    modal_submission: d.data.components,
-    unavailable_attachments: d.data.resolved?.attachments,
-  };
+  const interaction = { modal_submission: d.data.components };
+  // Uploads travel separately so their URLs stay out of the interaction text.
+  const attachments = listAttachments(
+    Object.entries(d.data.resolved?.attachments ?? {}).map(([id, file]) => ({
+      id,
+      ...file,
+    })),
+  );
   if (!message || JSON.stringify(interaction).length > 16_000) {
     return;
   }
   return {
     token: d.token,
     submission: d.data.custom_id.slice(6),
-    message: { ...message, interaction },
+    message: {
+      ...message,
+      interaction,
+      ...(attachments.length && { attachments }),
+    },
   };
 };

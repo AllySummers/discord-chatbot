@@ -14,6 +14,7 @@ import { webSearchTool } from 'agents/websearch/ai-sdk';
 import { generateText } from 'ai';
 // oxlint-disable-next-line import/extensions -- Vite raw asset
 import prompt from '../prompts/agent.md?raw';
+import { pruneAttachments, saveAttachments } from './attachments';
 import type { StoredModal } from './components';
 import { discordTools, fixedMessageCall, verifyChannel } from './discord-tools';
 import type { Env } from './env';
@@ -64,6 +65,7 @@ export class Conversation extends Think<Env> {
     ],
   });
   private lastAdmissionCleanup = 0;
+  private lastAttachmentPrune = 0;
   private readonly executions = new Executions(this.ctx.storage, this.env, {
     create: (task, at) => this.createSchedule(task, at),
     list: () => this.listChannelSchedules(),
@@ -376,6 +378,12 @@ export class Conversation extends Think<Env> {
     }
     await this.verifyScope(message.channelId);
     const now = Date.now();
+    if (now - this.lastAttachmentPrune >= MINUTE * 60) {
+      this.lastAttachmentPrune = now;
+      await pruneAttachments(this.workspace.fs, now).catch(() =>
+        console.warn('discord: attachment cleanup failed'),
+      );
+    }
     sql.exec(
       'DELETE FROM recent_messages WHERE received_at < ?',
       now - 10 * MINUTE,
@@ -414,7 +422,21 @@ export class Conversation extends Think<Env> {
       // Keep the RPC open until admission. No background timer or alarm owns work.
       await scheduler.wait(2000);
     }
-    await this.admit(message, message.interactionMessageId ?? message.id);
+    // Download before admission, which holds the input gate. A rate-limited
+    // message is about to be skipped, so don't fetch its files.
+    const attachments =
+      message.attachments &&
+      !this.limited(message.explicit ? 'explicit' : 'ambient', Date.now())
+        ? await saveAttachments(
+            this.workspace.fs,
+            message.id,
+            message.attachments,
+          )
+        : undefined;
+    await this.admit(
+      { ...message, attachments },
+      message.interactionMessageId ?? message.id,
+    );
   }
 
   private seen(id: string) {
