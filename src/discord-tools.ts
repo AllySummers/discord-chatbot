@@ -20,7 +20,7 @@ import {
 } from '@discordkit/client';
 import { jsonSchema, tool as aiTool, type JSONSchema7, type ToolSet } from 'ai';
 import * as z from 'zod';
-import { MAX_FILE_BYTES } from './attachments';
+import { MAX_FILE_BYTES, readUpTo } from './attachments';
 import {
   buildComponents,
   componentsSchema,
@@ -278,6 +278,23 @@ const summarizeMessage = (
   };
 };
 
+const fetchMessage = async (
+  context: ToolContext,
+  args: { channel?: string; message: string },
+) => {
+  const {
+    channelId,
+    guildId,
+    messageId = args.message,
+  } = await resolveChannel(context, args.channel, args.message);
+  const entry = await getChannelMessage({
+    channel: channelId,
+    message: messageId,
+  });
+  checkMessageScope(entry, guildId, channelId);
+  return entry;
+};
+
 const nonceForCall = async (callId: string) =>
   Array.from(
     new Uint8Array(
@@ -437,17 +454,8 @@ const postMeme = async (
   if (!imageResponse.ok || !imageType?.startsWith('image/')) {
     throw new DiscordToolError('Could not download the generated meme image.');
   }
-  const maxImageBytes = 8 * 1024 * 1024;
-  const chunks: Array<Uint8Array<ArrayBuffer>> = [];
-  let size = 0;
-  for await (const chunk of imageResponse.body ?? []) {
-    size += chunk.byteLength;
-    if (size > maxImageBytes) {
-      break;
-    }
-    chunks.push(chunk);
-  }
-  if (size === 0 || size > maxImageBytes) {
+  const image = await readUpTo(imageResponse, 8 * 1024 * 1024);
+  if (!image?.byteLength) {
     throw new DiscordToolError(
       'Generated meme image is empty or too large to attach.',
     );
@@ -459,7 +467,7 @@ const postMeme = async (
       files: [
         {
           filename: `meme.${imageExtensions[imageType] ?? 'bin'}`,
-          content: new Blob(chunks, { type: imageType }),
+          content: new Blob([image], { type: imageType }),
           contentType: imageType,
         },
       ],
@@ -759,24 +767,10 @@ const tools = {
   discord_get_message: tool({
     description:
       'Read one message in an authorised channel. Prefer a message link if supplied.',
-    schema: z.strictObject({
-      channel,
-      message: messageOrLink,
-    }),
+    schema: z.strictObject({ channel, message: messageOrLink }),
     execute: async (context, args) => {
-      const resolved = await resolveChannel(
-        context,
-        args.channel,
-        args.message,
-      );
-      return summarizeMessage(
-        await getChannelMessage({
-          channel: resolved.channelId,
-          message: resolved.messageId ?? args.message,
-        }),
-        resolved.guildId,
-        resolved.channelId,
-      );
+      const entry = await fetchMessage(context, args);
+      return summarizeMessage(entry, context.guildId, entry.channelId);
     },
   }),
   discord_get_attachments: tool({
@@ -784,16 +778,7 @@ const tools = {
       'Download the files attached to an earlier message in an authorised channel, or retry ones that failed. Each result has the workspace path to open with `read`, or an error.',
     schema: z.strictObject({ channel, message: messageOrLink }),
     execute: async (context, args) => {
-      const { channelId, guildId, messageId } = await resolveChannel(
-        context,
-        args.channel,
-        args.message,
-      );
-      const entry = await getChannelMessage({
-        channel: channelId,
-        message: messageId ?? args.message,
-      });
-      checkMessageScope(entry, guildId, channelId);
+      const entry = await fetchMessage(context, args);
       if (!entry.attachments?.length) {
         throw new DiscordToolError('That message has no attachments.');
       }
@@ -807,7 +792,7 @@ const tools = {
             filename: filename.slice(0, 256),
             size,
             url,
-            ...(contentType && { content_type: contentType }),
+            content_type: contentType,
           })),
       );
     },

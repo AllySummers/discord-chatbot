@@ -14,6 +14,26 @@ class TooLargeError extends Error {
   public override name = 'TooLargeError';
 }
 
+/** Reads a response, or returns undefined once it passes `maxBytes`. */
+export const readUpTo = async (response: Response, maxBytes: number) => {
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for await (const chunk of response.body ?? []) {
+    length += chunk.byteLength;
+    if (length > maxBytes) {
+      return;
+    }
+    chunks.push(chunk);
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+};
+
 const download = async ({ url, size }: Attachment) => {
   if (size > MAX_FILE_BYTES) {
     throw new TooLargeError();
@@ -34,20 +54,9 @@ const download = async ({ url, size }: Attachment) => {
     throw new Error('Download failed.');
   }
   // Count the bytes received: the size Discord lists can be wrong.
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  for await (const chunk of response.body) {
-    length += chunk.byteLength;
-    if (length > MAX_FILE_BYTES) {
-      throw new TooLargeError();
-    }
-    chunks.push(chunk);
-  }
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
+  const bytes = await readUpTo(response, MAX_FILE_BYTES);
+  if (!bytes) {
+    throw new TooLargeError();
   }
   return bytes;
 };

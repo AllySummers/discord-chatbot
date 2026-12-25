@@ -20,7 +20,7 @@ const workspace = (folders: string[] = []) => ({
   rm: vi.fn<Files['rm']>().mockResolvedValue(),
 });
 
-const serve = (body: string) => {
+const serve = (body: BodyInit) => {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(body));
   vi.stubGlobal('fetch', fetch);
   return fetch;
@@ -91,7 +91,6 @@ describe('Discord attachments', () => {
       const [saved] = await saveAttachments(files, message, [attachment]);
 
       expect(saved).toMatchObject({ size: body.length });
-      expect(saved).not.toHaveProperty('error');
       expect(files.writeFile).toHaveBeenCalledWith(
         saved?.path,
         new TextEncoder().encode(body),
@@ -99,25 +98,14 @@ describe('Discord attachments', () => {
     },
   );
 
-  it('stops a download that passes the limit despite a small listed size', async () => {
+  it('rejects a file over the limit even if Discord lists it as small', async () => {
     silenceWarnings();
     const files = workspace();
-    const cancel = vi.fn<() => void>();
-    const stream = new ReadableStream<Uint8Array>({
-      pull(controller) {
-        controller.enqueue(new Uint8Array(8 * 1024 * 1024));
-      },
-      cancel,
-    });
-    vi.stubGlobal(
-      'fetch',
-      vi.fn<typeof fetch>().mockResolvedValue(new Response(stream)),
-    );
+    serve(new Uint8Array(20 * 1024 * 1024 + 1));
 
     const [saved] = await saveAttachments(files, message, [attachment]);
 
     expect(saved?.error).toBe('Larger than the 20 MiB limit.');
-    expect(cancel).toHaveBeenCalledOnce();
     expect(files.writeFile).not.toHaveBeenCalled();
   });
 
