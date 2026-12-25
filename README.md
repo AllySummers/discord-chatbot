@@ -56,7 +56,7 @@ The model is set in [`src/model.ts`](src/model.ts), not in the environment. `MOD
 
 1. In the Cloudflare dashboard, open **AI > AI Gateway** and select or create the gateway named `default`.
 2. Under **Provider Keys**, add your Anthropic key and keep the alias `default`.
-3. In the gateway's **Settings**, turn **Unified Billing for third-party providers** off if you only use Claude, so a missing key fails instead of being billed to Cloudflare. OpenAI and Gemini on credits need it on.
+3. In the gateway's **Settings**, turn **Unified Billing for third-party providers** off if you only use Claude, so a missing key fails instead of being billed to Cloudflare. OpenAI and Gemini on credits need it on, and so does web search without its own Exa key (see [Tools and persistence](#tools-and-persistence)).
 
 The Worker holds no Anthropic key. To move to Cloudflare billing later, buy AI Gateway credits, delete the stored key and turn that setting on; no code change. Claude Opus 5.6 needs 30-day data retention on the Anthropic account. Replies request prompt caching, effort `medium` and Anthropic's default refusal fallback (not on Haiku). Summaries use effort `low`.
 
@@ -70,7 +70,9 @@ Turns have a 15-minute deadline from admission, 10 model steps, 8,192 output tok
 
 ## Tools and persistence
 
-All 19 custom tools are registered with Think via AI SDK tool definitions. Their Zod input schemas are advertised before transformations; dispatch performs validation. Each write targets the triggering channel. Token-bearing attachment URLs are not forwarded: files are metadata-only, marked unavailable. No general web search, URL fetch, host shell, Linux container or personal connectors.
+All 19 custom tools are registered with Think via AI SDK tool definitions. Their Zod input schemas are advertised before transformations; dispatch performs validation. Each write targets the triggering channel. Token-bearing attachment URLs are not forwarded: files are metadata-only, marked unavailable. No host shell, Linux container or personal connectors.
+
+**Web access** uses the Agents SDK's `web_search` and `web_fetch` tools, which work with every model. They have no domain list or per-turn cap of their own, and don't count towards the custom call limit; the 10-step turn limit still applies. Search goes to Exa through the `default` gateway, at $7 (USD) per 1,000 searches from AI Gateway credits, which needs **Unified Billing for third-party providers** on. To be billed by Exa instead, add your Exa key under **Provider Keys** with the alias `default`; no code change. `web_fetch` reads public pages from the Worker and refuses private and local hosts by default. Web content is untrusted and can try to steer the bot.
 
 | Tools                                                                                            | Scope                                                                                                                                                                                                          |
 | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

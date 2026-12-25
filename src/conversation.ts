@@ -9,6 +9,8 @@ import {
 import type { ContextConfig } from 'agents/context';
 import type { Schedule } from 'agents/schedules';
 import { createCompactFunction } from 'agents/sessions';
+import { webFetchTool } from 'agents/webfetch/ai-sdk';
+import { webSearchTool } from 'agents/websearch/ai-sdk';
 import { generateText } from 'ai';
 // oxlint-disable-next-line import/extensions -- Vite raw asset
 import prompt from '../prompts/agent.md?raw';
@@ -202,11 +204,21 @@ export class Conversation extends Think<Env> {
   }
 
   public override getTools() {
-    return discordTools(async (call) => {
-      const turn = await this.running();
-      const recovering = this.activeTurn?.trigger.startsWith('recovery-');
-      return this.executions.run(turn, call, recovering);
-    });
+    return {
+      ...discordTools(async (call) => {
+        const turn = await this.running();
+        const recovering = this.activeTurn?.trigger.startsWith('recovery-');
+        return this.executions.run(turn, call, recovering);
+      }),
+      // Plain function tools, so every model in MODELS can use them. A stored
+      // Exa key is used if the gateway has one, otherwise AI Gateway credits.
+      web_search: webSearchTool({
+        binding: this.env.AI,
+        provider: 'exa',
+        limit: 10,
+      }),
+      web_fetch: webFetchTool({ binding: this.env.AI }),
+    };
   }
 
   public openModal(
