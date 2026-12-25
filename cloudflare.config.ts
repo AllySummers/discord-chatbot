@@ -1,13 +1,24 @@
-import { bindings, defineConfig, exports } from 'cf/config';
+import { bindings, defineConfig, defineContainer, exports } from 'cf/config';
 
 const worker = 'duckpond';
+const sandbox = defineContainer({
+  name: 'duckpond-sandbox',
+  schedulingPolicy: 'durable-object',
+  images: { mise: { dockerfile: './Dockerfile' } },
+});
+
 export default defineConfig({
   worker: {
     name: worker,
     entrypoint: './src/index.ts',
     domains: ['duckpond.ay.ms'],
     compatibilityDate: '2026-12-16',
-    compatibilityFlags: ['nodejs_compat', 'fetch_redirect_error'],
+    compatibilityFlags: [
+      'nodejs_compat',
+      'fetch_redirect_error',
+      // Requests to our own domain must not skip its firewall and access rules.
+      'global_fetch_strictly_public',
+    ],
     observability: {
       enabled: true,
       issues: { enabled: true },
@@ -23,6 +34,7 @@ export default defineConfig({
         worker,
         exportName: 'Conversation',
       }),
+      SANDBOXES: bindings.durableObject({ worker, exportName: 'Sandbox' }),
       AI: bindings.ai(),
       LOADER: bindings.workerLoader(),
       DISCORD_BOT_TOKEN: bindings.secret(),
@@ -44,10 +56,12 @@ export default defineConfig({
     exports: {
       DiscordGatewayDO: exports.durableObject({ storage: 'sqlite' }),
       Conversation: exports.durableObject({ storage: 'sqlite' }),
+      Sandbox: exports.durableObject({ storage: 'sqlite', container: sandbox }),
       // Retired classes. Deploying this permanently deletes their stored data.
       ChannelScheduler: exports.durableObject({ state: 'deleted' }),
       IngressAgent: exports.durableObject({ state: 'deleted' }),
       ChatSdkStateAgent: exports.durableObject({ state: 'deleted' }),
     },
   },
+  containers: [sandbox],
 });

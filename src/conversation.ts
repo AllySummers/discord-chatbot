@@ -9,7 +9,8 @@ import type { Schedule } from 'agents/schedules';
 import { createCompactFunction } from 'agents/sessions';
 import { webFetchTool } from 'agents/webfetch/ai-sdk';
 import { webSearchTool } from 'agents/websearch/ai-sdk';
-import { generateText } from 'ai';
+import { generateText, tool } from 'ai';
+import * as z from 'zod';
 // oxlint-disable-next-line import/extensions -- Vite raw asset
 import prompt from '../prompts/agent.md?raw';
 import { pruneAttachments, saveAttachments } from './attachments';
@@ -252,6 +253,15 @@ export class Conversation extends Think<Env> {
         limit: 10,
       }),
       web_fetch: webFetchTool({ binding: this.env.AI }),
+      sandbox_exec: tool({
+        description:
+          'Run a bash command as root in a real Linux container with mise, git and curl. Files and installed tools stay between calls until the container has been unused for 5 minutes; isNew is true when a command got an empty one. Commands stop after 5 minutes with exit code 124 or 137. All output is returned, so keep it short with tail, grep or a file. Send the output of a background program to a file, or the command may wait for it.',
+        inputSchema: z.strictObject({
+          command: z.string().min(1).max(20_000),
+        }),
+        execute: ({ command }) =>
+          this.env.SANDBOXES.getByName(this.name).run(command),
+      }),
     };
   }
 

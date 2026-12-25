@@ -56,14 +56,6 @@ describe(githubTools, () => {
     });
   });
 
-  it('cuts off a result that would fill the context', async () => {
-    const { output } = await call({
-      content: [{ type: 'text', text: 'x'.repeat(100_000) }],
-    });
-    expect(output).toContain('Cut off');
-    expect(String(output).length).toBeLessThan(31_000);
-  });
-
   it("fails with GitHub's own error", async () => {
     const content = [{ type: 'text', text: 'name already exists' }];
     await expect(call({ isError: true, content })).rejects.toThrow(

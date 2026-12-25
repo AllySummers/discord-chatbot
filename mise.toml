@@ -29,12 +29,10 @@ usage = 'flag "--dry-run" help="Validate without deploying"'
 env.DISCORD_APPLICATION_ID = { required = true }
 env.DISCORD_GUILD_ID = { required = true }
 env.DISCORD_CHANNEL_IDS = { required = true }
+# By default, running conversations keep their old code for up to 5 minutes.
 run = '''
-{% if usage.dry_run %}
-cf deploy --dry-run
-{% else %}
-cf deploy --secrets-file .env.deploy
-{% endif %}
+cf deploy --durable-objects-code-update-mode immediate \
+  {% if usage.dry_run %}--dry-run{% else %}--secrets-file .env.deploy{% endif %}
 '''
 
 [tasks.lint]

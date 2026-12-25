@@ -9,8 +9,6 @@ export const GITHUB_SERVER = 'github';
  */
 export const GITHUB_URL = 'https://api.githubcopilot.com/mcp/x/all/insiders';
 
-const MAX_RESULT_CHARS = 30_000;
-
 /**
  * GitHub's server has over 100 tools, whose definitions would nearly fill the
  * context on every step. The model looks up the ones it needs instead.
@@ -46,7 +44,7 @@ export const githubTools = (
   }),
   github_call_tool: tool({
     description:
-      'Run a GitHub tool as your own GitHub account. Get its input schema from github_list_tools first.',
+      'Run a GitHub tool as your own GitHub account. Get its input schema from github_list_tools first. Results are returned in full, so ask for small pages and ranges.',
     inputSchema: z.strictObject({
       name: z.string().describe('Exact name from github_list_tools.'),
       arguments: z
@@ -73,9 +71,7 @@ export const githubTools = (
       if (isError) {
         throw new Error(text);
       }
-      return text.length > MAX_RESULT_CHARS
-        ? `${text.slice(0, MAX_RESULT_CHARS)}\n[Cut off at ${MAX_RESULT_CHARS} characters. Ask for a smaller page or range.]`
-        : text;
+      return text;
     },
   }),
 });

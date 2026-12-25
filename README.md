@@ -7,6 +7,7 @@ Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
                                            Conversation (Think, guild:channel/thread)
                                              |-- durable submissions, session, memory
                                              |-- AI SDK model + Computer workspace
+                                             |-- Sandbox DO -> one Linux container per conversation
                                              |-- guarded Discord REST / MemeGen tools, Memeboat and GitHub MCP
                                              `-- Agent Scheduler -> durable callbacks
 ```
@@ -24,14 +25,14 @@ mise install
 mise deps
 mise run typecheck
 mise run lint
-mise run build             # cf build
+mise run build             # cf build; needs Docker running, as do dev and deploy
 mise run dev               # cf dev; bindings can still reach paid services
 # Only after checking Cloudflare account and billing:
 mise run deploy --dry-run  # cf deploy --dry-run
-mise run deploy            # cf deploy --secrets-file .env.deploy
+mise run deploy            # cf deploy with the secrets in .env.deploy
 ```
 
-Authenticate the **cf** CLI before deployment. On a new Worker the Gateway starts disabled; later deploys leave it on or off as it was. `GET /health` is public. Use `POST /admin/gateway/start`, `/status` or `/stop` with `Authorization: Bearer <GATEWAY_ADMIN_SECRET>`. No public agent router, chat, webhook or tool endpoints. Stopping the Gateway does not cancel scheduled or already accepted work. See [Gateway recovery](docs/gateway.md) and the [smoke checklist](docs/discord-smoke.md).
+Authenticate the **cf** CLI before deployment. Deploying restarts running conversations and the Gateway so they pick up the new code straight away, which can interrupt a reply in progress. On a new Worker the Gateway starts disabled; later deploys leave it on or off as it was. `GET /health` is public. Use `POST /admin/gateway/start`, `/status` or `/stop` with `Authorization: Bearer <GATEWAY_ADMIN_SECRET>`. No public agent router, chat, webhook or tool endpoints. Stopping the Gateway does not cancel scheduled or already accepted work. See [Gateway recovery](docs/gateway.md) and the [smoke checklist](docs/discord-smoke.md).
 
 ## Model and limits
 
@@ -55,7 +56,7 @@ Turns have a 15-minute deadline from admission, 40 model steps, 8,192 output tok
 
 ## Tools and persistence
 
-All 20 custom tools are registered with Think via AI SDK tool definitions. Their Zod input schemas are advertised before transformations; dispatch performs validation. Each write targets the triggering channel. No host shell, Linux container or personal connectors; the shell below is an in-Worker imitation.
+All 20 custom tools are registered with Think via AI SDK tool definitions. Their Zod input schemas are advertised before transformations; dispatch performs validation. Each write targets the triggering channel. No host shell or personal connectors.
 
 **Web access** uses the Agents SDK's `web_search` and `web_fetch` tools, which work with every model. They have no domain list or per-turn cap of their own, and don't count towards the custom call limit; the 40-step turn limit still applies. Search goes to Exa through the `default` gateway, at $7 (USD) per 1,000 searches from AI Gateway credits, which needs **Unified Billing for third-party providers** on. To be billed by Exa instead, add your Exa key under **Provider Keys** with the alias `default`; no code change. `web_fetch` reads public pages from the Worker and refuses private and local hosts by default. Web content is untrusted and can try to steer the bot.
 
@@ -86,9 +87,21 @@ Regular posts allow user mentions only. No automatic reply pings, role or everyo
 
 For `codemode`, `globalOutbound: null` resolves to egress `none` and a loader setting of `globalOutbound: null` in the published backend. Limits include 1 second CPU, 3 seconds default/5 seconds maximum wall time, 64 capability calls and 16 KiB result/stdio limits. File tools can still write independently; no aggregate disk quota. Check account eligibility and sandbox behaviour before use.
 
+### Sandbox
+
+`sandbox_exec` runs bash as root in a real Linux container ([`src/sandbox.ts`](src/sandbox.ts)), for what the imitation shell can't do: Python, Node, builds and anything mise installs. The [`Dockerfile`](Dockerfile) is mise's official image.
+
+- **Lifetime:** each conversation has one container, started by its first command and reused between turns. It is destroyed with all its files after 5 idle minutes, plus the minute or two Cloudflare takes to count it as idle. Programs left running in the background don't keep it alive.
+- **Access:** anyone who can talk to the bot can use it, and people in the same channel share it. It holds no secrets and can't see `/workspace` or attachments.
+- **Network:** only web requests on ports 80 and 443 get out, through `SandboxEgress`, so they come from this Worker. There is no list of allowed sites. The `global_fetch_strictly_public` flag makes requests to your own domain pass its firewall and Access rules like anyone else's.
+- **Limits:** 5 minutes per command. Commands don't count towards the custom call limit.
+- **Cost:** the size is `basic` (1/4 vCPU, 1 GB memory, 4 GB disk). It needs the Workers Paid plan. Beyond the plan's included usage, that is about 3 cents an hour with the CPU busy the whole time, so at most about 70 cents a day per conversation. To change the size, edit `instance` in `src/sandbox.ts`.
+
+This way of running containers (the `durable-object` scheduling policy) is in public beta. It has been tested with local Docker, not deployed.
+
 ### GitHub
 
-The bot has its own GitHub account and may do anything that account's token allows. It uses every toolset of [GitHub's MCP server](https://github.com/github/github-mcp-server), with writes on and no approval step, in [insiders mode](https://github.com/github/github-mcp-server/blob/main/docs/insiders-features.md). Insiders features are experimental and can change without notice; to leave, remove `/insiders` from the URL in [`src/github.ts`](src/github.ts). The server has over 100 tools, so the model gets two instead: `github_list_tools` looks up tools and their schemas, and `github_call_tool` runs one. Results are cut off at 30,000 characters.
+The bot has its own GitHub account and may do anything that account's token allows. It uses every toolset of [GitHub's MCP server](https://github.com/github/github-mcp-server), with writes on and no approval step, in [insiders mode](https://github.com/github/github-mcp-server/blob/main/docs/insiders-features.md). Insiders features are experimental and can change without notice; to leave, remove `/insiders` from the URL in [`src/github.ts`](src/github.ts). The server has over 100 tools, so the model gets two instead: `github_list_tools` looks up tools and their schemas, and `github_call_tool` runs one. Results are returned in full, whatever their size.
 
 1. Sign up for the account yourself, with its own email address and two-factor authentication. GitHub allows one free machine account per person, and you are responsible for what it does.
 2. On **that** account, create a token. A classic token with the `repo`, `workflow`, `delete_repo`, `gist`, `notifications`, `project`, `user` and `read:org` scopes lets it use nearly every tool and contribute to other people's public repositories. A fine-grained token limits it to repositories it owns.
