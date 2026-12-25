@@ -92,7 +92,8 @@ For `codemode`, `globalOutbound: null` resolves to egress `none` and a loader se
 `sandbox_exec` runs bash as root in a real Linux container ([`src/sandbox.ts`](src/sandbox.ts)), for what the imitation shell can't do: Python, Node, builds and anything mise installs. The [`Dockerfile`](Dockerfile) is mise's official image.
 
 - **Lifetime:** each conversation has one container, started by its first command and reused between turns. It is destroyed with all its files after 5 idle minutes, plus the minute or two Cloudflare takes to count it as idle. Programs left running in the background don't keep it alive.
-- **Access:** anyone who can talk to the bot can use it, and people in the same channel share it. It holds no secrets and can't see `/workspace` or attachments.
+- **Access:** anyone who can talk to the bot can use it, and people in the same channel share it. It holds no secrets and can't see `/workspace` or attachments, except files the bot copies in.
+- **Files:** `sandbox_copy` copies one file at a time to or from the workspace, up to 20 MiB. `discord_send_message` can attach up to 10 files from either place, 20 MiB in total. Paths start with `/workspace/`, or `sandbox:/` for the sandbox.
 - **Network:** only web requests on ports 80 and 443 get out, through `SandboxEgress`, so they come from this Worker. There is no list of allowed sites. The `global_fetch_strictly_public` flag makes requests to your own domain pass its firewall and Access rules like anyone else's.
 - **Limits:** 5 minutes per command. Commands don't count towards the custom call limit.
 - **Cost:** the size is `basic` (1/4 vCPU, 1 GB memory, 4 GB disk). It needs the Workers Paid plan. Beyond the plan's included usage, that is about 3 cents an hour with the CPU busy the whole time, so at most about 70 cents a day per conversation. To change the size, edit `instance` in `src/sandbox.ts`.

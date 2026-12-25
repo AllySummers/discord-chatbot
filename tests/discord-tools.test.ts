@@ -19,6 +19,7 @@ const context = () => {
     scheduled: false,
     saveModal: vi.fn<() => Promise<void>>(),
     createMemeboatMeme: vi.fn<ToolContext['createMemeboatMeme']>(),
+    readFile: vi.fn<ToolContext['readFile']>(),
     schedules: {
       create: vi.fn<() => Promise<unknown>>(),
       list: vi.fn<() => Promise<unknown>>(),
@@ -54,6 +55,19 @@ const posts = (fetchMock: ReturnType<typeof vi.fn<typeof fetch>>) =>
 
 const attachment = (fetchMock: ReturnType<typeof vi.fn<typeof fetch>>) =>
   (posts(fetchMock)[0]!.body as FormData).get('files[0]') as File;
+
+// Serves the channel check and accepts any message.
+const serveDiscord = () => {
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async (input) =>
+      channelLookup.test(String(input))
+        ? channel()
+        : Response.json({ id: '100000000000000004' }),
+    );
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+};
 
 // Serves a meme image, MemeGen's create request and the Discord calls around it.
 const serveMeme = (imageUrl: string, type: string) => {
@@ -130,14 +144,7 @@ describe('Discord tools', () => {
   });
 
   it('sends replies with stable nonces and suppresses scheduled mentions', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockImplementation(async (input) =>
-        channelLookup.test(String(input))
-          ? channel()
-          : Response.json({ id: '100000000000000004' }),
-      );
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = serveDiscord();
     const reply = { content: 'hello', reply_to: '100000000000000003' };
     await runTool('discord_send_message', reply);
     await runTool('discord_send_message', reply, {
@@ -159,6 +166,38 @@ describe('Discord tools', () => {
     expect(second.message_reference).toEqual(first.message_reference);
     expect(first.nonce).toBe(second.nonce);
     expect(first.enforce_nonce).toBe(true);
+  });
+
+  it('attaches files under their own names without needing text', async () => {
+    const fetchMock = serveDiscord();
+    const ctx = context();
+    const sizes = new Map([
+      ['sandbox:/root/chart.png', 1],
+      ['/workspace/data.csv', 2],
+    ]);
+    ctx.readFile.mockImplementation(
+      async (path) => new ArrayBuffer(sizes.get(path)!),
+    );
+    const files = [...sizes.keys()];
+    await runTool('discord_send_message', { files }, ctx);
+    const body = posts(fetchMock)[0]!.body as FormData;
+    const sent = [body.get('files[0]'), body.get('files[1]')] as File[];
+    expect(sent.map(({ name, size }) => [name, size])).toEqual([
+      ['chart.png', 1],
+      ['data.csv', 2],
+    ]);
+  });
+
+  it('sends nothing when the files are too large together', async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    const ctx = context();
+    ctx.readFile.mockResolvedValue(new ArrayBuffer(11 * 1024 * 1024));
+    await expect(
+      runTool('discord_send_message', { files: ['/a', '/b', '/c'] }, ctx),
+    ).rejects.toThrow('larger than 20 MiB in total');
+    expect(ctx.readFile).toHaveBeenCalledTimes(2);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('cancels an oversized image stream before posting to Discord', async () => {

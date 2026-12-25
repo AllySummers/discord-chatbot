@@ -3,7 +3,8 @@ import type { Workspace } from '@cloudflare/computer';
 import { snowflake, type Attachment } from './policy';
 
 const ROOT = '/workspace/attachments';
-const MAX_BYTES = 20 * 1024 * 1024;
+/** Discord's default limit for one file. */
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const RETENTION_MS = 7 * 86_400_000;
 const DISCORD_EPOCH = 1_420_070_400_000;
 
@@ -14,7 +15,7 @@ class TooLargeError extends Error {
 }
 
 const download = async ({ url, size }: Attachment) => {
-  if (size > MAX_BYTES) {
+  if (size > MAX_FILE_BYTES) {
     throw new TooLargeError();
   }
   const source = new URL(url ?? '');

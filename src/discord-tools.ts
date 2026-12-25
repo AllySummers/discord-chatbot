@@ -1,3 +1,4 @@
+import { basename } from 'node:path';
 import {
   ChannelType,
   createMessage,
@@ -19,6 +20,7 @@ import {
 } from '@discordkit/client';
 import { jsonSchema, tool as aiTool, type JSONSchema7, type ToolSet } from 'ai';
 import * as z from 'zod';
+import { MAX_FILE_BYTES } from './attachments';
 import {
   buildComponents,
   componentsSchema,
@@ -84,6 +86,8 @@ export interface ToolContext {
     isError?: boolean;
     content: Array<{ type: string; text?: string }>;
   }>;
+  /** Reads a file from the workspace or the sandbox. */
+  readFile: (path: string) => Promise<ArrayBuffer>;
   schedules: {
     create: (task: ScheduledTask, at: string) => Promise<unknown>;
     list: () => Promise<unknown>;
@@ -329,6 +333,34 @@ const messageLayout = async (
   };
 };
 
+const readFiles = async (context: ToolContext, paths: string[]) => {
+  const files: Array<{ filename: string; content: Blob }> = [];
+  let total = 0;
+  for (const path of paths) {
+    let bytes: ArrayBuffer;
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- one at a time to bound memory
+      bytes = await context.readFile(path);
+    } catch (error) {
+      throw new DiscordToolError(
+        `Nothing was sent. Could not read ${path}: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
+    total += bytes.byteLength;
+    // Discord allows 25 MiB for the whole request.
+    if (total > MAX_FILE_BYTES) {
+      throw new DiscordToolError(
+        'Nothing was sent. The files are larger than 20 MiB in total.',
+      );
+    }
+    files.push({
+      filename: basename(path),
+      content: new Blob([bytes]),
+    });
+  }
+  return files;
+};
+
 const changeReaction =
   (change: typeof createReaction | typeof deleteOwnReaction) =>
   async (context: ToolContext, args: z.output<typeof reactionSchema>) => {
@@ -485,6 +517,14 @@ const tools = {
       'Send a message to the current channel. You MUST call discord_start_typing first, every time. Supply reply_to to reply inline to a specific message in that channel.',
     schema: z.strictObject({
       content: content.optional(),
+      files: z
+        .array(z.string().min(1).max(1000))
+        .min(1)
+        .max(10)
+        .optional()
+        .describe(
+          'Paths of files to attach, up to 20 MiB in total. Paths start with "/workspace/", or "sandbox:/" for the sandbox, such as "sandbox:/root/chart.png".',
+        ),
       reply_to: messageIdSchema.optional(),
       components: componentsSchema,
       components_v2: z.boolean().optional(),
@@ -494,12 +534,17 @@ const tools = {
     needsTyping: true,
     execute: async (context, args) => {
       const layout = await messageLayout(context, args);
-      if (!args.content && !layout.components?.length) {
-        throw new DiscordToolError('Provide content or components.');
+      if (!args.content && !layout.components?.length && !args.files) {
+        throw new DiscordToolError('Provide content, components or files.');
       }
+      const files = args.files && (await readFiles(context, args.files));
       const sent = await sendMessage(
         context,
-        { ...(args.content && { content: args.content }), ...layout },
+        {
+          ...(args.content && { content: args.content }),
+          ...(files && { files }),
+          ...layout,
+        },
         args.reply_to,
       );
       return { message_id: sent.id };
