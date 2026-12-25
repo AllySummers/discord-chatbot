@@ -1,9 +1,12 @@
-minimumReleaseAgeExclude:
-  - '@anthropic-ai/sdk@1.23.0'
 allowBuilds:
+  '@mongodb-js/zstd': false
   core-js-pure: false
   esbuild: false
+  node-liblzma: false
   workerd: true
+minimumReleaseAgeExclude:
+  - '@cloudflare/workers-types@5.20261223.1'
+  - discord-api-types@0.38.65
 patchedDependencies:
   '@discordkit/core@4.3.0': patches/@discordkit__core@4.3.0.patch
   '@discordkit/gateway@1.0.4': patches/@discordkit__gateway@1.0.4.patch

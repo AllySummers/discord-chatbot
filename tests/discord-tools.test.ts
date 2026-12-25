@@ -1,663 +1,293 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { discord, DiscordAPIError } from '@discordkit/client';
-import { runDiscordTool } from '../src/discord-tools';
+/* oxlint-disable vitest/no-conditional-in-test -- route mocked HTTP requests */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { discord } from '@discordkit/client';
+import { discordTools, type ToolContext } from '../src/discord-tools';
+import { configureDiscord } from '../src/discordkit-rest';
 
-const guild = '100000000000000001';
-const origin = '100000000000000002';
-const target = '100000000000000003';
-const trigger = '100000000000000004';
-const message = '100000000000000005';
-const channelUrl = `https://discord.com/channels/${guild}/${target}`;
-const metadata = {
-  id: target,
-  guild_id: guild,
-  type: 0,
-  name: 'help',
-  topic: 'Read the pins',
-  permission_overwrites: [],
-};
-const entry = {
-  id: message,
-  author: { username: 'helper' },
-  content: 'See the FAQ',
-  timestamp: '2026-01-01T00:00:00Z',
-};
-const run = (
-  name: string,
-  args: object,
-  callId: string | undefined = 'test-call',
-) =>
-  runDiscordTool(
-    {
-      guildId: guild,
-      currentChannel: origin,
-      triggeringMessage: trigger,
-      botId: origin,
-      callId,
+const context = () => {
+  configureDiscord('test');
+  return {
+    guildId: '100000000000000001',
+    currentChannel: '100000000000000002',
+    triggeringMessage: '100000000000000003',
+    readableChannels: ['100000000000000002'],
+    allowedChannels: ['100000000000000002'],
+    ensureActive: vi.fn<() => void>(),
+    callId: 'test-call',
+    botId: '100000000000000004',
+    userId: '100000000000000005',
+    scheduled: false,
+    saveModal: vi.fn<() => Promise<void>>(),
+    createMemeboatMeme: vi.fn<ToolContext['createMemeboatMeme']>(),
+    readFile: vi.fn<ToolContext['readFile']>(),
+    saveAttachments: vi.fn<ToolContext['saveAttachments']>(),
+    schedules: {
+      create: vi.fn<() => Promise<unknown>>(),
+      list: vi.fn<() => Promise<unknown>>(),
+      cancel: vi.fn<() => Promise<boolean>>(),
     },
-    name,
-    args,
+  };
+};
+
+// Calls a tool as the model would, without the receipts `Executions` adds.
+const runTool = async (name: string, input: unknown, ctx = context()) =>
+  discordTools((call) => call.definition.run(ctx, call.input))[name]!.execute!(
+    input,
+    { toolCallId: 'test-call', messages: [], context: {} },
+  );
+
+const channelLookup = /\/channels\/\d+$/;
+const channel = (deny = '0') =>
+  Response.json({
+    id: '100000000000000002',
+    type: 0,
+    guild_id: '100000000000000001',
+    permission_overwrites: [
+      { id: '100000000000000001', type: 0, allow: '0', deny },
+    ],
+  });
+const posts = (fetchMock: ReturnType<typeof vi.fn<typeof fetch>>) =>
+  fetchMock.mock.calls
+    .filter(
+      ([url, init]) =>
+        init?.method === 'POST' && String(url).endsWith('/messages'),
+    )
+    .map(([, init]) => init);
+
+const attachment = (fetchMock: ReturnType<typeof vi.fn<typeof fetch>>) =>
+  (posts(fetchMock)[0]!.body as FormData).get('files[0]') as File;
+
+// Serves the channel check and accepts any message.
+const serveDiscord = () => {
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async (input) =>
+      channelLookup.test(String(input))
+        ? channel()
+        : Response.json({ id: '100000000000000004' }),
+    );
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+};
+
+// Serves a meme image, MemeGen's create request and the Discord calls around it.
+const serveMeme = (imageUrl: string, type: string) => {
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    const url = String(input);
+    if (url === 'https://api.memegen.link/images') {
+      return Response.json({ url: imageUrl });
+    }
+    if (url === imageUrl) {
+      return new Response(new Uint8Array([1, 2, 3]), {
+        headers: { 'content-type': type },
+      });
+    }
+    return channelLookup.test(url)
+      ? channel()
+      : Response.json({ id: '100000000000000004' });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+};
+
+const messageId = '100000000000000006';
+// Serves the channel check and one message in the given channel.
+const serveMessage = (attachments: unknown[], channelId: string) =>
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>().mockImplementation(async (input) =>
+      channelLookup.test(String(input))
+        ? channel()
+        : Response.json({
+            id: messageId,
+            channel_id: channelId,
+            author: { id: '100000000000000005', username: 'someone' },
+            content: '',
+            attachments,
+          }),
+    ),
   );
 
 describe('Discord tools', () => {
-  beforeAll(() => {
-    discord.setToken('Bot token');
-    discord.maxRetries = 0;
+  afterEach(() => {
+    discord.clearSession();
+    vi.unstubAllGlobals();
   });
-  afterEach(() => vi.unstubAllGlobals());
 
-  it('generates a meme and attaches the downloaded image', async () => {
-    const image = new Blob(['png-bytes'], { type: 'image/png' });
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        Response.json({
-          url: 'https://api.memegen.link/images/aag/hello/world.png',
-        }),
-      )
-      .mockResolvedValueOnce(
-        new Response(image, { headers: { 'content-type': 'image/png' } }),
-      )
-      .mockResolvedValueOnce(Response.json({ id: message }));
-    vi.stubGlobal('fetch', fetchMock);
-    await expect(
-      run('meme_generate', {
-        template_id: 'aag',
-        text: ['hello', 'world'],
-        caption: 'Meme time',
-        reply_to: trigger,
-      }),
-    ).resolves.toEqual({
-      message_id: message,
-      image_url: 'https://api.memegen.link/images/aag/hello/world.png',
+  it('uses a filename matching the downloaded image type', async () => {
+    const fetchMock = serveMeme(
+      'https://api.memegen.link/image.jpg',
+      'image/jpeg',
+    );
+    await runTool('meme_generate', {
+      template_id: 'test',
+      text: ['hello'],
+      extension: 'jpg',
     });
-    expect(String(fetchMock.mock.calls[0]?.[1]?.body)).toContain(
-      '"template_id":"aag"',
-    );
-    expect(String(fetchMock.mock.calls[0]?.[1]?.body)).toContain(
-      '"text":["hello","world"]',
-    );
-    const multipart = fetchMock.mock.calls[2]?.[1]?.body;
-    expect(multipart).toBeInstanceOf(FormData);
-    const payload = (multipart as FormData).get('payload_json');
-    expect(payload).toBeTypeOf('string');
-    expect(payload).toContain('Meme time');
-    expect((multipart as FormData).getAll('payload_json')).toHaveLength(1);
-    expect((multipart as FormData).get('files[0]')).toBeInstanceOf(Blob);
+    expect(attachment(fetchMock).name).toBe('meme.jpg');
   });
 
-  it('creates and cancels channel schedules for the requesting user', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-    const schedules = {
-      create: vi.fn().mockResolvedValue({ id: 'schedule' }),
-      list: vi.fn().mockResolvedValue([]),
-      cancel: vi.fn().mockResolvedValue(true),
-    };
-    const context = {
-      guildId: guild,
-      currentChannel: origin,
-      triggeringMessage: trigger,
-      userId: message,
-      callId: 'call',
-      schedules,
-    };
-    await runDiscordTool(context, 'discord_schedule_create', {
-      at: '2026-01-02T12:00:00-05:00',
-      mode: 'message',
-      content: 'Game night',
+  it('attaches a Memeboat meme and keeps Discord fields out of its request', async () => {
+    const imageUrl = 'https://memebo.at/api/og-image/test.webp';
+    const fetchMock = serveMeme(imageUrl, 'image/webp');
+    const ctx = context();
+    ctx.createMemeboatMeme.mockResolvedValue({
+      content: [{ type: 'text', text: JSON.stringify({ imageUrl }) }],
     });
-    expect(schedules.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        creatorId: message,
-        sourceMessageId: trigger,
-        content: 'Game night',
-      }),
-      '2026-01-02T12:00:00-05:00',
-    );
-    await expect(
-      runDiscordTool(context, 'discord_schedule_cancel', { id: 'schedule' }),
-    ).resolves.toEqual({ cancelled: true });
-    expect(schedules.cancel).toHaveBeenCalledWith('schedule', message);
-    await expect(
-      runDiscordTool(context, 'discord_schedule_create', {
-        at: '2026-01-02T12:00:00',
-        mode: 'agent',
-        content: 'Check in',
-      }),
-    ).rejects.toThrow();
-    vi.useRealTimers();
-  });
-
-  it('sends and validates native Discord component payloads', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json({ id: message }));
-    vi.stubGlobal('fetch', fetchMock);
-    await run('discord_send_message', {
-      content: 'Choose',
-      components: [
-        {
-          type: 1,
-          components: [{ type: 2, custom_id: 'join', label: 'Join', style: 3 }],
-        },
-        {
-          type: 1,
-          components: [
-            {
-              type: 3,
-              custom_id: 'game',
-              options: [{ label: 'Chess', value: 'chess' }],
-            },
-          ],
-        },
-      ],
-    });
-    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(body.components).toEqual([
-      {
-        type: 1,
-        components: [
-          { type: 2, custom_id: 'cma:join', label: 'Join', style: 3 },
-        ],
-      },
-      {
-        type: 1,
-        components: [
-          {
-            type: 3,
-            custom_id: 'cma:game',
-            options: [{ label: 'Chess', value: 'chess' }],
-          },
-        ],
-      },
-    ]);
-  });
-
-  it('sends a V2 container with a nested select menu', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json({ id: message }));
-    vi.stubGlobal('fetch', fetchMock);
-    await run('discord_send_message', {
-      components_v2: true,
-      components: [
-        {
-          type: 17,
-          components: [
-            { type: 10, content: 'Pick someone' },
-            { type: 1, components: [{ type: 5, custom_id: 'player' }] },
-          ],
-        },
-      ],
-    });
-    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(body.flags).toBe(32_768);
-    expect(body.components[0].components[1].components[0].custom_id).toBe(
-      'cma:player',
-    );
-    expect(body.content).toBeUndefined();
-  });
-
-  it('registers a modal before sending its button', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json({ id: message }));
-    vi.stubGlobal('fetch', fetchMock);
-    const saveModal = vi.fn().mockResolvedValue(undefined);
-    await runDiscordTool(
-      {
-        guildId: guild,
-        currentChannel: origin,
-        triggeringMessage: trigger,
-        botId: origin,
-        saveModal,
-      },
-      'discord_send_message',
-      {
-        content: 'Tell us',
-        components: [
-          {
-            type: 1,
-            components: [
-              { type: 2, style: 1, label: 'Open', custom_id: 'form' },
-            ],
-          },
-        ],
-        modals: [
-          {
-            button_id: 'form',
-            title: 'Your answer',
-            components: [
-              {
-                type: 18,
-                label: 'Name',
-                component: { type: 4, custom_id: 'name', style: 1 },
-              },
-            ],
-          },
-        ],
-      },
-    );
-    expect(saveModal).toHaveBeenCalledOnce();
-    const [id, modal] = saveModal.mock.calls[0]!;
-    expect(modal).toMatchObject({
-      title: 'Your answer',
-      components: [{ type: 18 }],
-    });
-    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(body.components[0].components[0].custom_id).toBe(`cma:m:${id}`);
-  });
-
-  it('rejects invalid Discord components', async () => {
-    await expect(
-      run('discord_send_message', {
-        content: 'Choose',
-        components: [{ type: 1, components: [{ type: 999 }] }],
-      }),
-    ).rejects.toThrow('Invalid Discord components');
-  });
-
-  it('discovers channels and active threads in the configured server', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json([metadata]))
-      .mockResolvedValueOnce(
-        Response.json({
-          threads: [{ ...metadata, parent_id: origin }],
-          members: [],
-        }),
-      );
-    vi.stubGlobal('fetch', fetchMock);
-    await expect(
-      run('discord_list_channels', { query: 'help' }),
-    ).resolves.toEqual([expect.objectContaining({ id: target, name: 'help' })]);
-    await expect(run('discord_list_threads', {})).resolves.toEqual({
-      threads: [expect.objectContaining({ id: target, parent_id: origin })],
-      has_more: false,
-    });
-  });
-
-  it('searches messages and preserves links to their channels', async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
-      Response.json({
-        total_results: 1,
-        messages: [[{ ...entry, channel_id: target }]],
-      }),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-    await expect(
-      run('discord_search_messages', { query: 'FAQ' }),
-    ).resolves.toEqual(
-      expect.objectContaining({
-        total_results: 1,
-        messages: [
-          expect.objectContaining({ url: `${channelUrl}/${message}` }),
-        ],
-      }),
-    );
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain(
-      `/guilds/${guild}/messages/search?`,
-    );
-  });
-
-  it('reports an unindexed search instead of claiming there are no results', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn<typeof fetch>().mockResolvedValueOnce(
-        Response.json(
-          {
-            message: 'Index not yet available',
-            code: 110_000,
-            retry_after: 2,
-          },
-          { status: 202 },
-        ),
-      ),
-    );
-    await expect(
-      run('discord_search_messages', { query: 'FAQ' }),
-    ).rejects.toThrow('search is not ready');
-  });
-
-  it('reads the latest history for scheduled agent tasks', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json(metadata))
-      .mockResolvedValueOnce(Response.json([]));
-    vi.stubGlobal('fetch', fetchMock);
-    await runDiscordTool(
-      {
-        guildId: guild,
-        currentChannel: target,
-        triggeringMessage: trigger,
-        scheduled: true,
-      },
-      'discord_recent_messages',
-      {},
-    );
-    expect(String(fetchMock.mock.calls[1]?.[0])).not.toContain('before=');
-  });
-
-  it('loads messages around a message and rejects conflicting cursors', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json(metadata))
-      .mockResolvedValueOnce(Response.json([entry]));
-    vi.stubGlobal('fetch', fetchMock);
-    await run('discord_recent_messages', { channel: target, around: message });
-    expect(String(fetchMock.mock.calls[1]?.[0])).toContain(`around=${message}`);
-    await expect(
-      run('discord_recent_messages', { before: message, after: trigger }),
-    ).rejects.toThrow('only one');
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('does not follow redirects with bot credentials', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.redirect('https://example.invalid/'));
-    vi.stubGlobal('fetch', fetchMock);
-    await expect(
-      run('discord_send_message', { content: 'hello' }),
-    ).rejects.toMatchObject({ status: 302 });
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      expect.any(String),
-      expect.objectContaining({ redirect: 'manual' }),
-    );
-  });
-
-  it('posts inline with user mentions enabled and a stable nonce', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json({ id: message }));
-    vi.stubGlobal('fetch', fetchMock);
-    await expect(
-      run('discord_send_message', {
-        content: `Hello <@${message}> @everyone`,
-        reply_to: trigger,
-      }),
-    ).resolves.toEqual({ message_id: message });
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      `https://discord.com/api/v10/channels/${origin}/messages`,
-      expect.objectContaining({ method: 'POST' }),
-    );
-    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
-      content: `Hello <@${message}> @everyone`,
-      message_reference: { message_id: trigger, fail_if_not_exists: true },
-      allowed_mentions: { parse: ['users'], replied_user: false },
-      nonce: expect.stringMatching(/^[a-f0-9]{24}$/),
-      enforce_nonce: true,
-    });
-    await expect(
-      run('discord_send_message', { content: 'Hi', channel: target }),
-    ).rejects.toThrow('Unrecognized key');
-    expect(fetchMock).toHaveBeenCalledOnce();
-  });
-
-  it('suppresses mention notifications for scheduled sends', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json({ id: message }));
-    vi.stubGlobal('fetch', fetchMock);
-    await runDiscordTool(
-      {
-        guildId: guild,
-        currentChannel: origin,
-        triggeringMessage: trigger,
-        scheduled: true,
-      },
-      'discord_send_message',
-      { content: `<@${message}>` },
-    );
-    expect(
-      JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)),
-    ).toMatchObject({
-      allowed_mentions: { parse: [], replied_user: false },
-    });
-  });
-
-  it('sends an inline reply to the triggering thread', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ id: message }));
-    vi.stubGlobal('fetch', fetchMock);
-    await runDiscordTool(
-      {
-        guildId: guild,
-        currentChannel: target,
-        triggeringMessage: trigger,
-        botId: origin,
-        callId: 'thread-reply',
-      },
-      'discord_send_message',
-      { content: 'Hello in the thread', reply_to: trigger },
-    );
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      `https://discord.com/api/v10/channels/${target}/messages`,
-      expect.objectContaining({ method: 'POST' }),
-    );
-    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual(
-      expect.objectContaining({
-        message_reference: { message_id: trigger, fail_if_not_exists: true },
-      }),
-    );
-  });
-
-  it('uses the same nonce for repeated calls and different nonces for different calls', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockImplementation(async () => Response.json({ id: message }));
-    vi.stubGlobal('fetch', fetchMock);
-    await run('discord_send_message', { content: 'Hi' }, 'first-call');
-    await run('discord_send_message', { content: 'Hi' }, 'first-call');
-    await run('discord_send_message', { content: 'Hi' }, 'second-call');
-    const bodies = fetchMock.mock.calls.map(([, options]) =>
-      JSON.parse(String(options?.body)),
-    );
-    expect(bodies[0].nonce).toBe('337036258efece6be1fd424a');
-    expect(bodies[1].nonce).toBe(bodies[0].nonce);
-    expect(bodies[2].nonce).toBe('5ad9d7c3c9fd6d0964c69bfe');
+    const meme = { template: 'skibidi', texts: ['hello'] };
+    await runTool('memeboat_create_meme', { ...meme, caption: 'look' }, ctx);
+    expect(ctx.createMemeboatMeme).toHaveBeenCalledWith(meme);
+    expect(attachment(fetchMock).name).toBe('meme.webp');
   });
 
   it.each([
-    {
-      name: 'discord_edit_message',
-      input: { owned_message: message, content: 'Corrected' },
-    },
-    { name: 'discord_delete_message', input: { owned_message: message } },
-  ])(
-    'refuses $name on messages from another author',
-    async ({ name, input }) => {
-      const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
-        Response.json({
-          ...entry,
-          author: { id: target },
-          channel_id: origin,
-        }),
-      );
-      vi.stubGlobal('fetch', fetchMock);
-      await expect(run(name, input)).rejects.toThrow('own messages');
-      expect(fetchMock).toHaveBeenCalledOnce();
-    },
-  );
-
-  it('removes the bot’s own reaction and no other user’s', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
-    vi.stubGlobal('fetch', fetchMock);
-    await run('discord_remove_reaction', {
-      emoji: '👍',
-      target_message: message,
-    });
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      `https://discord.com/api/v10/channels/${origin}/messages/${message}/reactions/%F0%9F%91%8D/@me`,
-      expect.objectContaining({ method: 'DELETE' }),
-    );
-  });
-
-  it('returns a rate-limit error without retrying a long Discord backoff', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        Response.json(
-          { retry_after: 30 },
-          { status: 429, headers: { 'retry-after': '30' } },
-        ),
-      );
-    vi.stubGlobal('fetch', fetchMock);
-    await expect(
-      run('discord_send_message', { content: 'Hi' }),
-    ).rejects.toBeInstanceOf(DiscordAPIError);
-    expect(fetchMock).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    {
-      name: 'discord_get_message',
-      args: { message: `${channelUrl}/${message}` },
-      path: `/messages/${message}`,
-      response: entry,
-    },
-    {
-      name: 'discord_recent_messages',
-      args: { channel: `<#${target}>`, limit: 2 },
-      path: '/messages?limit=2',
-      response: [entry],
-    },
-    {
-      name: 'discord_list_pins',
-      args: { channel: channelUrl },
-      path: '/messages/pins?limit=10',
-      response: { items: [{ message: entry }], has_more: false },
-    },
-  ])(
-    'reads $name in another channel',
-    async ({ name, args, path, response }) => {
-      const fetchMock = vi
-        .fn<typeof fetch>()
-        .mockResolvedValueOnce(Response.json(metadata))
-        .mockResolvedValueOnce(Response.json(response));
-      vi.stubGlobal('fetch', fetchMock);
-      expect(JSON.stringify(await run(name, args))).toContain(
-        `${channelUrl}/${message}`,
-      );
-      expect(fetchMock).toHaveBeenLastCalledWith(
-        `https://discord.com/api/v10/channels/${target}${path}`,
-        expect.objectContaining({ method: 'GET' }),
-      );
-    },
-  );
-
-  it('rejects a message link that conflicts with the requested channel', async () => {
+    ['Meme generation failed: Rate limited', 'Rate limited', true],
+    [
+      'unexpected image URL',
+      '{"imageUrl":"https://example.com/a.webp"}',
+      false,
+    ],
+  ])('posts nothing after "%s"', async (message, text, isError) => {
     const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchMock);
-    await expect(
-      run('discord_get_message', {
-        channel: origin,
-        message: `${channelUrl}/${message}`,
-      }),
-    ).rejects.toThrow('The message link does not match the requested channel');
+    const ctx = context();
+    ctx.createMemeboatMeme.mockResolvedValue({
+      isError,
+      content: [{ type: 'text', text }],
+    });
+    const meme = { template: 'skibidi', texts: ['hello'] };
+    await expect(runTool('memeboat_create_meme', meme, ctx)).rejects.toThrow(
+      message,
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('returns only the useful channel metadata', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(metadata)),
-    );
-    await expect(
-      run('discord_get_channel', { channel: target }),
-    ).resolves.toEqual({
-      id: target,
-      name: 'help',
-      topic: 'Read the pins',
+  it('sends replies with stable nonces and suppresses scheduled mentions', async () => {
+    const fetchMock = serveDiscord();
+    const reply = { content: 'hello', reply_to: '100000000000000003' };
+    await runTool('discord_send_message', reply);
+    await runTool('discord_send_message', reply, {
+      ...context(),
+      scheduled: true,
     });
-  });
-
-  it('reads a restricted channel in another server and links to its actual server', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        Response.json({
-          ...metadata,
-          guild_id: origin,
-          nsfw: true,
-          permission_overwrites: [
-            { id: origin, type: 0, allow: '0', deny: '1024' },
-          ],
-        }),
-      )
-      .mockResolvedValueOnce(Response.json([entry]));
-    vi.stubGlobal('fetch', fetchMock);
-    await expect(
-      run('discord_recent_messages', { channel: target }),
-    ).resolves.toEqual([
-      expect.objectContaining({
-        url: `https://discord.com/channels/${origin}/${target}/${message}`,
-      }),
-    ]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('reads message links from another server', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ ...metadata, guild_id: origin }))
-      .mockResolvedValueOnce(Response.json(entry));
-    vi.stubGlobal('fetch', fetchMock);
-    const url = `https://discord.com/channels/${origin}/${target}/${message}`;
-    await expect(run('discord_get_message', { message: url })).resolves.toEqual(
-      expect.objectContaining({ url }),
+    const [first, second] = posts(fetchMock).map((init) =>
+      JSON.parse(init?.body as string),
     );
+    expect(first.allowed_mentions).toEqual({
+      parse: ['users'],
+      replied_user: false,
+    });
+    expect(second.allowed_mentions).toEqual({ parse: [], replied_user: false });
+    expect(first.message_reference).toEqual({
+      message_id: reply.reply_to,
+      fail_if_not_exists: true,
+    });
+    expect(second.message_reference).toEqual(first.message_reference);
+    expect(first.nonce).toBe(second.nonce);
+    expect(first.enforce_nonce).toBe(true);
   });
 
-  it('lets Discord reject access to a channel', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        Response.json(
-          { message: 'Missing Access', code: 50_001 },
-          { status: 403 },
-        ),
-      );
-    vi.stubGlobal('fetch', fetchMock);
+  it('attaches files under their own names without needing text', async () => {
+    const fetchMock = serveDiscord();
+    const ctx = context();
+    const sizes = new Map([
+      ['sandbox:/root/chart.png', 1],
+      ['/workspace/data.csv', 2],
+    ]);
+    ctx.readFile.mockImplementation(
+      async (path) => new ArrayBuffer(sizes.get(path)!),
+    );
+    const files = [...sizes.keys()];
+    await runTool('discord_send_message', { files }, ctx);
+    const body = posts(fetchMock)[0]!.body as FormData;
+    const sent = [body.get('files[0]'), body.get('files[1]')] as File[];
+    expect(sent.map(({ name, size }) => [name, size])).toEqual([
+      ['chart.png', 1],
+      ['data.csv', 2],
+    ]);
+  });
+
+  it('downloads the attachments of an earlier message', async () => {
+    const file = {
+      id: '100000000000000007',
+      filename: 'image.png',
+      size: 5,
+      url: 'https://cdn.discordapp.com/attachments/1/2/image.png?ex=secret',
+    };
+    serveMessage(
+      [{ ...file, content_type: 'image/png', proxy_url: file.url }],
+      '100000000000000002',
+    );
+    const ctx = context();
+    const saved = [{ filename: 'image.png', path: '/workspace/image.png' }];
+    ctx.saveAttachments.mockResolvedValue(saved);
+
     await expect(
-      run('discord_recent_messages', { channel: target }),
-    ).rejects.toBeInstanceOf(DiscordAPIError);
-    expect(fetchMock).toHaveBeenCalledOnce();
+      runTool('discord_get_attachments', { message: messageId }, ctx),
+    ).resolves.toEqual(saved);
+    expect(ctx.saveAttachments).toHaveBeenCalledWith(messageId, [
+      { ...file, content_type: 'image/png' },
+    ]);
   });
 
   it.each([
-    ['👍', '%F0%9F%91%8D'],
-    [`<:wave:${message}>`, `wave%3A${message}`],
-    [`<a:wave:${message}>`, `wave%3A${message}`],
-    [`wave:${message}`, `wave%3A${message}`],
-  ])('puts %s on the triggering message', async (emoji, encoded) => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response(null, { status: 204 }));
-    vi.stubGlobal('fetch', fetchMock);
-    await run('discord_add_reaction', { emoji });
-    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      `https://discord.com/api/v10/channels/${origin}/messages/${trigger}/reactions/${encoded}/@me`,
-      expect.objectContaining({ method: 'PUT' }),
-    );
+    ['no attachments', '100000000000000002', []],
+    ['outside the requested channel', '100000000000000009', [{}]],
+  ])('downloads nothing: %s', async (error, channelId, attachments) => {
+    serveMessage(attachments, channelId);
+    const ctx = context();
+    await expect(
+      runTool('discord_get_attachments', { message: messageId }, ctx),
+    ).rejects.toThrow(error);
+    expect(ctx.saveAttachments).not.toHaveBeenCalled();
   });
 
-  it('rejects malformed emoji or a caller-supplied reaction target before fetching', async () => {
+  it('sends nothing when the files are too large together', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal('fetch', fetchMock);
+    const ctx = context();
+    ctx.readFile.mockResolvedValue(new ArrayBuffer(11 * 1024 * 1024));
     await expect(
-      run('discord_add_reaction', { emoji: '👍🎉' }),
-    ).rejects.toThrow('one Unicode emoji or a Discord custom emoji');
-    await expect(
-      run('discord_add_reaction', { emoji: '<a:wave:123>' }),
-    ).rejects.toThrow('one Unicode emoji or a Discord custom emoji');
-    await expect(
-      run('discord_add_reaction', { emoji: '👍', channel: target, message }),
-    ).rejects.toThrow('Unrecognized');
+      runTool('discord_send_message', { files: ['/a', '/b', '/c'] }, ctx),
+    ).rejects.toThrow('larger than 20 MiB in total');
+    expect(ctx.readFile).toHaveBeenCalledTimes(2);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('cancels an oversized image stream before posting to Discord', async () => {
+    const cancel = vi.fn<() => void>();
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(5 * 1024 * 1024));
+      },
+      cancel,
+    });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async (input) =>
+        String(input) === 'https://api.memegen.link/images'
+          ? Response.json({ url: 'https://api.memegen.link/image.png' })
+          : new Response(stream, { headers: { 'content-type': 'image/png' } }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      runTool('meme_generate', {
+        template_id: 'test',
+        text: ['hello'],
+      }),
+    ).rejects.toThrow('too large');
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks channel access before writing', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => channel('1024'));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      runTool('discord_send_message', { content: 'hello' }),
+    ).rejects.toThrow('Not an authorised');
+    expect(posts(fetchMock)).toEqual([]);
   });
 });

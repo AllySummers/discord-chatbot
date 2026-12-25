@@ -1,36 +1,37 @@
 import * as z from 'zod';
 import type { Env } from './env';
 
-/** Validate a raw Discord Gateway message before routing it. */
-export const isAllowedMessage = (data: unknown, guildId: string): boolean => {
-  if (!data || typeof data !== 'object' || !guildId) {
-    return false;
-  }
-  const message = data as Record<string, unknown>;
-  const { author } = message;
-  if (!author || typeof author !== 'object') {
-    return false;
-  }
-  const user = author as Record<string, unknown>;
-  return (
-    message.guild_id === guildId &&
-    typeof message.channel_id === 'string' &&
-    typeof message.id === 'string' &&
-    typeof user.id === 'string' &&
-    user.bot !== true &&
-    (message.webhook_id === undefined || message.webhook_id === null)
-  );
-};
-
 export const channelIds = (value = '') =>
   value
     .split(',')
     .map((id) => id.trim())
     .filter(Boolean);
 
-const snowflake = (value: unknown): value is string =>
-  typeof value === 'string' && /^\d{17,20}$/.test(value);
+export const snowflakePattern = /^\d{17,20}$/;
 
+export const snowflake = (value: unknown): value is string =>
+  typeof value === 'string' && snowflakePattern.test(value);
+
+export const allowedChannel = (env: Env, guildId: string, channelId: string) =>
+  snowflake(guildId) &&
+  guildId === env.DISCORD_GUILD_ID &&
+  snowflake(channelId) &&
+  channelIds(env.DISCORD_CHANNEL_IDS).includes(channelId);
+
+export const readableChannels = (env: Env, current: string) => {
+  const shared = channelIds(env.DISCORD_SHARED_CHANNEL_IDS);
+  return shared.includes(current)
+    ? shared.filter((id) => allowedChannel(env, env.DISCORD_GUILD_ID, id))
+    : [current];
+};
+
+const gatewayAttachment = z.object({
+  id: z.string(),
+  filename: z.string(),
+  url: z.string(),
+  size: z.number(),
+  content_type: z.string().optional(),
+});
 const gatewayAuthor = z.object({
   id: z.unknown().optional(),
   username: z.unknown().optional(),
@@ -48,17 +49,7 @@ const gatewayMessage = z.object({
   }),
   member: z.object({ nick: z.unknown().optional() }).nullish(),
   content: z.unknown().optional(),
-  attachments: z
-    .array(
-      z.object({
-        id: z.string(),
-        filename: z.string(),
-        url: z.string(),
-        size: z.number(),
-        content_type: z.string().optional(),
-      }),
-    )
-    .optional(),
+  attachments: z.array(gatewayAttachment).optional(),
   timestamp: z.unknown().optional(),
   webhook_id: z.unknown().optional(),
   mentions: z.array(gatewayAuthor.nullish()).optional(),
@@ -74,6 +65,7 @@ const gatewayMessage = z.object({
       content: z.unknown().optional(),
       id: z.string().optional(),
       channel_id: z.string().optional(),
+      attachments: z.array(gatewayAttachment).optional(),
     })
     .nullish(),
 });
@@ -85,41 +77,84 @@ const gatewayEnvelope = z.object({
 const clipped = (value: unknown, max: number) =>
   typeof value === 'string' ? value.slice(0, max) : '';
 
+export interface Attachment {
+  id: string;
+  filename: string;
+  size: number;
+  content_type?: string;
+  /** Set when the file is on the message being replied to. */
+  from_reply?: boolean;
+  /** Carries an access token. Never show it to the model or log it. */
+  url?: string;
+  /** Where the file was saved in the workspace. */
+  path?: string;
+  error?: string;
+}
+
 export interface ChannelMessage {
   id: string;
   guildId: string;
   channelId: string;
   author: { id: string; name: string };
   text: string;
-  attachments?: Array<{
-    id: string;
-    filename: string;
-    url: string;
-    size: number;
-    content_type?: string;
-  }>;
+  attachments?: Attachment[];
   timestamp: string;
   mentions: string[];
   reply: { id: string; authorId: string | null; text: string } | null;
   explicit: boolean;
   interactionMessageId?: string;
+  interaction?: {
+    component?: string;
+    values?: string[];
+    source_message_id?: string;
+    source_message?: string;
+    modal_submission?: unknown[];
+  };
   scheduled?: { scheduleId: string; dueAt: string; mode: 'message' | 'agent' };
 }
+
+const listAttachments = (
+  files: Array<z.output<typeof gatewayAttachment>> = [],
+  fromReply = false,
+): Attachment[] =>
+  files.slice(0, 10).map((file) => ({
+    ...file,
+    filename: file.filename.slice(0, 256),
+    ...(fromReply && { from_reply: true }),
+  }));
+
+/**
+ * The command must follow a leading bot mention or start a verified reply to
+ * the bot.
+ */
+export const memoryCommand = (message: ChannelMessage, bot: string) => {
+  if (!message.explicit || message.scheduled || message.interactionMessageId) {
+    return false;
+  }
+  const text = message.text.trim();
+  const mention = new RegExp(`^<@!?${bot}>\\s*`).exec(text)?.[0];
+  if (!mention && message.reply?.authorId !== bot) {
+    return false;
+  }
+  return /^(?:remember|forget|correct memory|update memory)\s+\S/i.test(
+    text.slice(mention?.length ?? 0),
+  );
+};
 
 export const parseGatewayMessage = (
   event: unknown,
   env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
 ): ChannelMessage | undefined => {
   const parsed = gatewayEnvelope.safeParse(event);
-  if (
-    !parsed.success ||
-    !isAllowedMessage(parsed.data.data, env.DISCORD_GUILD_ID)
-  ) {
+  if (!parsed.success) {
     return;
   }
   const { data } = parsed.data;
   const bot = env.DISCORD_APPLICATION_ID;
   if (
+    data.guild_id !== env.DISCORD_GUILD_ID ||
+    data.author.bot === true ||
+    (data.webhook_id !== undefined && data.webhook_id !== null) ||
     !snowflake(bot) ||
     ![data.id, data.guild_id, data.channel_id, data.author.id].every((id) =>
       snowflake(id),
@@ -149,6 +184,11 @@ export const parseGatewayMessage = (
     match && snowflake(quoted?.author?.id) ? quoted.author.id : null;
   const explicit = mentions.includes(bot) || authorId === bot;
   const text = clipped(data.content, 2000);
+  // A reply often asks about the file it quotes, so include that too.
+  const attachments = [
+    ...listAttachments(data.attachments),
+    ...(match && explicit ? listAttachments(quoted?.attachments, true) : []),
+  ];
   if (!explicit && !text.trim() && !data.attachments?.length) {
     return;
   }
@@ -164,7 +204,7 @@ export const parseGatewayMessage = (
       ),
     },
     text,
-    attachments: data.attachments,
+    ...(attachments.length && { attachments }),
     timestamp: clipped(data.timestamp, 40),
     mentions: mentions.slice(0, 20),
     reply: localReply
@@ -178,91 +218,133 @@ export const parseGatewayMessage = (
   };
 };
 
-/** A component click is an explicit request tied to a bot-authored message. */
+const interactionSchema = z.object({
+  id: z.string(),
+  token: z.string().min(1),
+  application_id: z.string(),
+  guild_id: z.string(),
+  channel_id: z.string(),
+  member: z.object({
+    nick: z.string().nullish(),
+    user: z.object({
+      id: z.string(),
+      username: z.string().optional(),
+      global_name: z.string().nullish(),
+      bot: z.boolean().optional(),
+      system: z.boolean().optional(),
+    }),
+  }),
+});
+
+/**
+ * The checks and fields that clicks and modal submissions share. Both are
+ * explicit requests from a person.
+ */
+const interactionRequest = (
+  d: z.output<typeof interactionSchema>,
+  env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
+): ChannelMessage | undefined => {
+  const { user, nick } = d.member;
+  if (
+    d.guild_id !== env.DISCORD_GUILD_ID ||
+    d.application_id !== env.DISCORD_APPLICATION_ID ||
+    user.bot ||
+    user.system ||
+    user.id === env.DISCORD_APPLICATION_ID ||
+    ![d.id, d.guild_id, d.channel_id, user.id].every((id) => snowflake(id))
+  ) {
+    return;
+  }
+  return {
+    id: d.id,
+    guildId: d.guild_id,
+    channelId: d.channel_id,
+    author: {
+      id: user.id,
+      name: clipped(nick ?? user.global_name ?? user.username, 80),
+    },
+    text: '',
+    timestamp: new Date().toISOString(),
+    mentions: [],
+    reply: null,
+    explicit: true,
+  };
+};
+
+const clickSchema = z.object({
+  type: z.literal('GATEWAY_INTERACTION_CREATE'),
+  data: interactionSchema.extend({
+    type: z.literal(3),
+    message: z.object({
+      id: z.string(),
+      content: z.string().optional(),
+      author: z.object({ id: z.string() }),
+    }),
+    data: z.object({
+      custom_id: z.string().startsWith('bot:').max(100),
+      component_type: z.union([
+        z.literal(2),
+        z.literal(3),
+        z.literal(5),
+        z.literal(6),
+        z.literal(7),
+        z.literal(8),
+      ]),
+      values: z.array(z.string().max(100)).max(25).optional(),
+    }),
+  }),
+});
+
+/** A component click is tied to a bot-authored message. */
 export const parseGatewayInteraction = (
   event: unknown,
   env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
 ): { message: ChannelMessage; token: string } | undefined => {
-  const schema = z.object({
-    type: z.literal('GATEWAY_INTERACTION_CREATE'),
-    data: z.object({
-      id: z.string(),
-      token: z.string().min(1),
-      application_id: z.string(),
-      type: z.literal(3),
-      guild_id: z.string(),
-      channel_id: z.string(),
-      member: z.object({
-        nick: z.string().nullish(),
-        user: z.object({
-          id: z.string(),
-          username: z.string().optional(),
-          global_name: z.string().nullish(),
-          bot: z.boolean().optional(),
-        }),
-      }),
-      message: z.object({
-        id: z.string(),
-        content: z.string().optional(),
-        author: z.object({ id: z.string() }),
-      }),
-      data: z.object({
-        custom_id: z.string().startsWith('cma:').max(100),
-        component_type: z.union([
-          z.literal(2),
-          z.literal(3),
-          z.literal(5),
-          z.literal(6),
-          z.literal(7),
-          z.literal(8),
-        ]),
-        values: z.array(z.string().max(100)).max(25).optional(),
-      }),
-    }),
-  });
-  const parsed = schema.safeParse(event);
+  const parsed = clickSchema.safeParse(event);
   if (!parsed.success) {
     return;
   }
   const d = parsed.data.data;
+  const message = interactionRequest(d, env);
   if (
-    d.guild_id !== env.DISCORD_GUILD_ID ||
-    d.application_id !== env.DISCORD_APPLICATION_ID ||
+    !message ||
     d.message.author.id !== env.DISCORD_APPLICATION_ID ||
-    d.member.user.bot ||
-    ![d.id, d.guild_id, d.channel_id, d.message.id, d.member.user.id].every(
-      (id) => snowflake(id),
-    )
+    !snowflake(d.message.id)
   ) {
     return;
   }
   return {
     token: d.token,
     message: {
-      id: d.id,
-      guildId: d.guild_id,
-      channelId: d.channel_id,
-      author: {
-        id: d.member.user.id,
-        name: clipped(
-          d.member.nick ?? d.member.user.global_name ?? d.member.user.username,
-          80,
-        ),
-      },
-      text: JSON.stringify({
+      ...message,
+      interaction: {
         component: d.data.custom_id.slice(4),
         values: d.data.values ?? [],
         source_message_id: d.message.id,
         source_message: clipped(d.message.content, 1000),
-      }),
-      timestamp: new Date().toISOString(),
-      mentions: [],
-      reply: null,
-      explicit: true,
+      },
       interactionMessageId: d.message.id,
     },
   };
 };
+
+const modalSubmissionSchema = z.object({
+  type: z.literal('GATEWAY_INTERACTION_CREATE'),
+  data: interactionSchema.extend({
+    type: z.literal(5),
+    data: z.object({
+      custom_id: z.string().regex(/^bot:s:[0-9a-f-]{36}$/),
+      components: z.array(z.unknown()).max(10),
+      resolved: z
+        .object({
+          attachments: z
+            .record(z.string(), gatewayAttachment.omit({ id: true }))
+            .optional(),
+        })
+        .optional(),
+    }),
+  }),
+});
 
 export const parseModalSubmission = (
   event: unknown,
@@ -270,72 +352,30 @@ export const parseModalSubmission = (
 ):
   | { message: ChannelMessage; token: string; submission: string }
   | undefined => {
-  const schema = z.object({
-    type: z.literal('GATEWAY_INTERACTION_CREATE'),
-    data: z.object({
-      id: z.string(),
-      token: z.string().min(1),
-      application_id: z.string(),
-      type: z.literal(5),
-      guild_id: z.string(),
-      channel_id: z.string(),
-      member: z.object({
-        nick: z.string().nullish(),
-        user: z.object({
-          id: z.string(),
-          username: z.string().optional(),
-          global_name: z.string().nullish(),
-          bot: z.boolean().optional(),
-        }),
-      }),
-      data: z.object({
-        custom_id: z.string().regex(/^cma:s:[0-9a-f-]{36}$/),
-        components: z.array(z.unknown()).max(10),
-        resolved: z.unknown().optional(),
-      }),
-    }),
-  });
-  const result = schema.safeParse(event);
-  if (!result.success) {
+  const parsed = modalSubmissionSchema.safeParse(event);
+  if (!parsed.success) {
     return;
   }
-  const d = result.data.data;
-  if (
-    d.guild_id !== env.DISCORD_GUILD_ID ||
-    d.application_id !== env.DISCORD_APPLICATION_ID ||
-    d.member.user.bot ||
-    ![d.id, d.guild_id, d.channel_id, d.member.user.id].every((id) =>
-      snowflake(id),
-    )
-  ) {
-    return;
-  }
-  const input = JSON.stringify({
-    modal_submission: d.data.components,
-    resolved: d.data.resolved,
-  });
-  if (input.length > 16_000) {
+  const d = parsed.data.data;
+  const message = interactionRequest(d, env);
+  const interaction = { modal_submission: d.data.components };
+  // Uploads travel separately so their URLs stay out of the interaction text.
+  const attachments = listAttachments(
+    Object.entries(d.data.resolved?.attachments ?? {}).map(([id, file]) => ({
+      id,
+      ...file,
+    })),
+  );
+  if (!message || JSON.stringify(interaction).length > 16_000) {
     return;
   }
   return {
     token: d.token,
     submission: d.data.custom_id.slice(6),
     message: {
-      id: d.id,
-      guildId: d.guild_id,
-      channelId: d.channel_id,
-      author: {
-        id: d.member.user.id,
-        name: clipped(
-          d.member.nick ?? d.member.user.global_name ?? d.member.user.username,
-          80,
-        ),
-      },
-      text: input,
-      timestamp: new Date().toISOString(),
-      mentions: [],
-      reply: null,
-      explicit: true,
+      ...message,
+      interaction,
+      ...(attachments.length && { attachments }),
     },
   };
 };

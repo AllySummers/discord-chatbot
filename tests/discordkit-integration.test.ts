@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createMessage, discord } from '@discordkit/client';
+import { discord, triggerTypingIndicator } from '@discordkit/client';
 import { GatewayConnection } from '@discordkit/gateway';
-import { Discord } from '../src/discordkit-rest';
+import { configureDiscord } from '../src/discordkit-rest';
 
 class Socket {
   public static instances: Socket[] = [];
@@ -74,49 +74,22 @@ describe('Discordkit integration', () => {
     connection.close();
   });
 
-  it('sends a message body with suppressed mentions and nonce fields', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(Response.json({ id: '123' }));
-    vi.stubGlobal('fetch', fetchMock);
-    discord.setToken('Bot test');
-    const body = {
-      content: 'hello',
-      allowedMentions: { parse: [], repliedUser: false },
-      nonce: 'abc',
-      enforceNonce: true,
-    };
-    await createMessage({ channel: '123456789012345678', body });
-    const [, request] = fetchMock.mock.calls[0]!;
-    expect(JSON.parse(request?.body as string)).toEqual({
-      content: 'hello',
-      allowed_mentions: { parse: [], replied_user: false },
-      nonce: 'abc',
-      enforce_nonce: true,
-    });
-    expect(request?.headers).toHaveProperty('Authorization', 'Bot test');
-    expect(request?.headers).toHaveProperty(
-      'User-Agent',
-      expect.stringMatching(/^DiscordBot/),
-    );
-  });
-
   it('keeps the shared REST session bound to its first bot token', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockImplementation(async () => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);
-    const client = new Discord('first');
-    expect(() => new Discord('second')).toThrow('different Discord token');
-    await client.typing({ channel: '123456789012345678' });
-    await client.typing({ channel: '123456789012345678' });
-    expect(
-      fetchMock.mock.calls.map(
-        ([, request]) =>
-          (request?.headers as Record<string, string> | undefined)
-            ?.Authorization,
-      ),
-    ).toEqual(['Bot first', 'Bot first']);
+    configureDiscord('first');
+    expect(() => configureDiscord('second')).toThrow('different Discord token');
+    await triggerTypingIndicator({ channel: '123456789012345678' });
+    await triggerTypingIndicator({ channel: '123456789012345678' });
+    const identity = {
+      Authorization: 'Bot first',
+      'User-Agent': expect.stringMatching(/^DiscordBot/),
+    };
+    expect(fetchMock.mock.calls.map(([, request]) => request?.headers)).toEqual(
+      [expect.objectContaining(identity), expect.objectContaining(identity)],
+    );
   });
 
   it('restores a saved Gateway session and clears it after a clean close', () => {

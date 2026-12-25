@@ -1,16 +1,21 @@
 import {
   createInteractionResponse,
+  getCurrentUser,
   InteractionCallbackType,
 } from '@discordkit/client';
 import { GatewayConnection } from '@discordkit/gateway';
 import { DurableObject } from 'cloudflare:workers';
 import * as z from 'zod';
+import { configureDiscord } from './discordkit-rest';
 import type { Env } from './env';
 import {
+  allowedChannel,
+  type ChannelMessage,
   parseGatewayInteraction,
   parseGatewayMessage,
   parseModalSubmission,
 } from './policy';
+import { conversationFor } from './routing';
 
 const gatewayInfo = z.object({
   url: z.url().refine((value) => new URL(value).protocol === 'wss:'),
@@ -25,6 +30,16 @@ const sessionSchema = z.object({
   sequence: z.number().int().nonnegative(),
   resumeUrl: z.url().refine((value) => new URL(value).protocol === 'wss:'),
 });
+
+const acknowledge = (interaction: string, token: string) =>
+  createInteractionResponse(
+    {
+      interaction,
+      token,
+      body: { type: InteractionCallbackType.DEFERRED_UPDATE_MESSAGE },
+    },
+    { anonymous: true },
+  );
 
 /** One socket per bot. The alarm restores the connection after object restart. */
 export class DiscordkitGateway extends DurableObject<Env> {
@@ -77,6 +92,13 @@ export class DiscordkitGateway extends DurableObject<Env> {
     }
     this.starting = true;
     try {
+      configureDiscord(this.env.DISCORD_BOT_TOKEN);
+      const bot = await getCurrentUser();
+      if (bot.id !== this.env.DISCORD_APPLICATION_ID || !bot.bot) {
+        await this.stop();
+        console.error('discord-gateway: bot identity mismatch');
+        return;
+      }
       const response = await fetch('https://discord.com/api/v10/gateway/bot', {
         headers: {
           Authorization: `Bot ${this.env.DISCORD_BOT_TOKEN}`,
@@ -141,28 +163,23 @@ export class DiscordkitGateway extends DurableObject<Env> {
           this.ctx.waitUntil(this.sessionWrites);
         },
       });
-      connection.onDispatch((event) => {
-        const submission = parseModalSubmission(
-          { type: `GATEWAY_${event.type}`, data: event.data },
-          this.env,
-        );
-        if (submission) {
+      connection.onDispatch(({ type, data }) => {
+        // Each parser rejects the event types it does not handle.
+        const event = { type: `GATEWAY_${type}`, data };
+        const allowed = ({ guildId, channelId }: ChannelMessage) =>
+          allowedChannel(this.env, guildId, channelId);
+        const submission = parseModalSubmission(event, this.env);
+        if (submission && allowed(submission.message)) {
           this.ctx.waitUntil(this.handleModalSubmission(submission));
           return;
         }
-        const interaction = parseGatewayInteraction(
-          { type: `GATEWAY_${event.type}`, data: event.data },
-          this.env,
-        );
-        if (interaction) {
+        const interaction = parseGatewayInteraction(event, this.env);
+        if (interaction && allowed(interaction.message)) {
           this.ctx.waitUntil(this.handleInteraction(interaction));
           return;
         }
-        const message = parseGatewayMessage(
-          { type: `GATEWAY_${event.type}`, data: event.data },
-          this.env,
-        );
-        if (message) {
+        const message = parseGatewayMessage(event, this.env);
+        if (message && allowed(message)) {
           this.ctx.waitUntil(this.deliver(message));
         }
       });
@@ -193,14 +210,14 @@ export class DiscordkitGateway extends DurableObject<Env> {
     interaction: NonNullable<ReturnType<typeof parseGatewayInteraction>>,
   ): Promise<void> {
     try {
-      const action = JSON.parse(interaction.message.text) as {
-        component: string;
-      };
-      if (action.component.startsWith('m:')) {
-        const modal = await this.env.CONVERSATIONS.getByName(
-          `${interaction.message.guildId}:${interaction.message.channelId}`,
-        ).openModal(
-          action.component.slice(2),
+      const action = interaction.message.interaction?.component;
+      if (action?.startsWith('m:')) {
+        const conversation = await conversationFor(
+          this.env,
+          interaction.message,
+        );
+        const modal = await conversation.openModal(
+          action.slice(2),
           interaction.message.author.id,
           interaction.message.interactionMessageId ?? '',
         );
@@ -217,14 +234,7 @@ export class DiscordkitGateway extends DurableObject<Env> {
         );
         return;
       }
-      await createInteractionResponse(
-        {
-          interaction: interaction.message.id,
-          token: interaction.token,
-          body: { type: InteractionCallbackType.DEFERRED_UPDATE_MESSAGE },
-        },
-        { anonymous: true },
-      );
+      await acknowledge(interaction.message.id, interaction.token);
       await this.deliver(interaction.message);
     } catch {
       console.error('discord-gateway: interaction acknowledgement failed');
@@ -235,28 +245,21 @@ export class DiscordkitGateway extends DurableObject<Env> {
     submission: NonNullable<ReturnType<typeof parseModalSubmission>>,
   ): Promise<void> {
     try {
-      const source = await this.env.CONVERSATIONS.getByName(
-        `${submission.message.guildId}:${submission.message.channelId}`,
-      ).modalSubmission(submission.submission, submission.message.author.id);
+      const conversation = await conversationFor(this.env, submission.message);
+      const source = await conversation.modalSubmission(
+        submission.submission,
+        submission.message.author.id,
+      );
       if (!source) {
         throw new Error('Unknown modal submission');
       }
       submission.message.interactionMessageId = source.sourceMessageId;
-      submission.message.text = JSON.stringify({
-        ...JSON.parse(submission.message.text),
+      submission.message.interaction = {
+        ...submission.message.interaction,
         component: source.action,
         source_message_id: source.sourceMessageId,
-      });
-      await createInteractionResponse(
-        {
-          interaction: submission.message.id,
-          token: submission.token,
-          body: {
-            type: InteractionCallbackType.DEFERRED_UPDATE_MESSAGE,
-          },
-        },
-        { anonymous: true },
-      );
+      };
+      await acknowledge(submission.message.id, submission.token);
       await this.deliver(submission.message);
     } catch {
       console.error('discord-gateway: modal submission failed');
@@ -274,9 +277,9 @@ export class DiscordkitGateway extends DurableObject<Env> {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         // oxlint-disable-next-line eslint/no-await-in-loop -- retry a failed handoff
-        await this.env.CONVERSATIONS.getByName(
-          `${message.guildId}:${message.channelId}`,
-        ).receiveGatewayMessage(message);
+        const conversation = await conversationFor(this.env, message);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- retry a failed handoff
+        await conversation.receiveGatewayMessage(message);
         return;
       } catch {
         console.error('discord-gateway: message handoff failed', {

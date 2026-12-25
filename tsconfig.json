@@ -4,7 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "allowImportingTsExtensions": true,
-    "types": ["@cloudflare/workers-types", "node"],
+    "types": ["@cloudflare/workers-types", "node", "vite/client"],
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true
@@ -15,7 +15,6 @@
     "cloudflare.config.ts",
     "vite.config.ts",
     "vitest.config.ts",
-    "mise-tasks/**/*.ts",
     "oxlint.config.ts",
     "oxfmt.config.ts"
   ]
