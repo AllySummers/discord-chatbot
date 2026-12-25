@@ -122,6 +122,34 @@ describe('Discord execution receipts', () => {
     db.close();
   });
 
+  it('refuses a send until typing has started, at no cost to the budget', async () => {
+    const { db, executions } = setup();
+    const run = vi
+      .fn<DiscordCall['definition']['run']>()
+      .mockResolvedValue({ message_id: 'sent' });
+    const message = (call: string): DiscordCall => ({
+      ...send(call, run),
+      definition: { write: true, needsTyping: true, run },
+    });
+
+    await expect(executions.run(turn, message('early'))).resolves.toEqual({
+      error: expect.stringContaining('discord_start_typing'),
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(db.prepare('SELECT call FROM discord_calls').all()).toEqual([]);
+
+    await executions.run(turn, {
+      name: 'discord_start_typing',
+      input: {},
+      call: 'typing',
+      definition: { run: async () => ({ started: true }) },
+    });
+    await expect(executions.run(turn, message('after'))).resolves.toEqual({
+      message_id: 'sent',
+    });
+    db.close();
+  });
+
   it('retries a confirmed rejection but never an uncertain failure', async () => {
     const { db, executions } = setup();
     const run = vi

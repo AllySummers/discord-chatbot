@@ -95,6 +95,21 @@ export class Executions {
         return saved;
       }
     }
+    // Refuse before reserving the call, so it costs no call or write budget.
+    if (
+      definition.needsTyping &&
+      !sql
+        .exec(
+          "SELECT 1 FROM discord_calls WHERE event = ? AND name = 'discord_start_typing'",
+          eventId,
+        )
+        .toArray().length
+    ) {
+      return {
+        error:
+          'Nothing was sent. Call discord_start_typing, then make this call again.',
+      };
+    }
     const budget = sql
       .exec<{ calls: number; writes: number }>(
         'SELECT count(*) AS calls, total(is_write) AS writes FROM discord_calls WHERE event = ?',

@@ -102,6 +102,7 @@ const tool = <Schema extends z.ZodObject>(definition: {
   description: string;
   schema: Schema;
   write?: boolean;
+  needsTyping?: boolean;
   execute: (context: ToolContext, args: z.output<Schema>) => Promise<unknown>;
 }) => ({
   ...definition,
@@ -358,7 +359,7 @@ const imageExtensions: Record<string, string> = {
 const tools = {
   discord_start_typing: tool({
     description:
-      'Show a short typing indicator in this channel. Call once when you decide to reply.',
+      'Show the typing indicator in this channel. You MUST call this before discord_send_message or meme_generate, which fail until you have. Call it on its own as soon as you decide to reply or make a meme, before writing the message or captions. Once per turn is enough.',
     schema: z.strictObject({}),
     execute: async (context) => {
       await triggerTypingIndicator({ channel: context.currentChannel });
@@ -419,7 +420,7 @@ const tools = {
   }),
   discord_send_message: tool({
     description:
-      'Send a message to the current channel. Supply reply_to to reply inline to a specific message in that channel.',
+      'Send a message to the current channel. You MUST call discord_start_typing first. Supply reply_to to reply inline to a specific message in that channel.',
     schema: z.strictObject({
       content: content.optional(),
       reply_to: messageIdSchema.optional(),
@@ -428,6 +429,7 @@ const tools = {
       modals: modalsSchema,
     }),
     write: true,
+    needsTyping: true,
     execute: async (context, args) => {
       const layout = await messageLayout(context, args);
       if (!args.content && !layout.components?.length) {
@@ -491,7 +493,7 @@ const tools = {
   }),
   meme_generate: tool({
     description:
-      'Generate a meme from a MemeGen template and attach the image to the current channel. Search templates first and choose one whose example caption structure fits the joke. Use the template line count and put text lines in order. Optional style must be supported by that template.',
+      'Generate a meme from a MemeGen template and attach the image to the current channel. You MUST call discord_start_typing first. Search templates first and choose one whose example caption structure fits the joke. Use the template line count and put text lines in order. Optional style must be supported by that template.',
     schema: z.strictObject({
       template_id: z.string().regex(/^[a-z0-9_-]{1,40}$/i),
       text: z.array(z.string().trim().min(1).max(200)).min(1).max(10),
@@ -505,6 +507,7 @@ const tools = {
       reply_to: messageIdSchema.optional(),
     }),
     write: true,
+    needsTyping: true,
     execute: async (context, args) => {
       const response = await fetch('https://api.memegen.link/images', {
         method: 'POST',
@@ -866,6 +869,7 @@ export interface DiscordCall {
   signal?: AbortSignal;
   definition: {
     write?: boolean;
+    needsTyping?: boolean;
     run: (context: ToolContext, input: unknown) => Promise<unknown>;
   };
 }
@@ -874,7 +878,8 @@ export const fixedMessageCall = (input: unknown): DiscordCall => ({
   name: 'discord_send_message',
   input,
   call: 'fixed',
-  definition: tools.discord_send_message,
+  // Scheduled text is posted without the model, so nothing is being typed.
+  definition: { ...tools.discord_send_message, needsTyping: false },
 });
 
 export const discordTools = (
