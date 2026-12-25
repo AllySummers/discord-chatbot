@@ -23,7 +23,7 @@ export const MODELS = [
 
 export type ModelId = (typeof MODELS)[number];
 
-export const DEFAULT_MODEL: ModelId = 'claude-opus-5-6';
+export const DEFAULT_MODEL: ModelId = 'claude-sonnet-5-6';
 
 const STORAGE_KEY = 'conversation:model';
 

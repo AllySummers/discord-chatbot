@@ -50,7 +50,7 @@ The `ChannelScheduler`, `IngressAgent` and `ChatSdkStateAgent` classes exist onl
 
 ## Model and limits
 
-The model is set in [`src/model.ts`](src/model.ts), not in the environment. `MODELS` lists what a conversation may use and `DEFAULT_MODEL` (`claude-opus-5-6`) is what it uses unless another was saved. `Conversation.selectModel(id)` saves a choice per channel or thread from its next turn, and `selectModel()` returns to the default. Nothing calls it yet: there is no command or public route.
+The model is set in [`src/model.ts`](src/model.ts), not in the environment. `MODELS` lists what a conversation may use and `DEFAULT_MODEL` (`claude-sonnet-5-6`) is what it uses unless another was saved. `Conversation.selectModel(id)` saves a choice per channel or thread from its next turn, and `selectModel()` returns to the default. Nothing calls it yet: there is no command or public route.
 
 **Claude** runs through Cloudflare AI Gateway with your own Anthropic key, so Anthropic bills your Claude Console account. Before the first deploy:
 

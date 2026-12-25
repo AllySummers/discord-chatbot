@@ -23,9 +23,9 @@ describe('model choice', () => {
   it('uses the default until a listed model is saved, and can return to it', () => {
     const kv = memoryKv();
     expect(loadModel(kv)).toBe(DEFAULT_MODEL);
-    saveModel(kv, 'claude-sonnet-5-6');
+    saveModel(kv, 'claude-haiku-5-5');
     expect(() => saveModel(kv, 'claude-unlisted')).toThrow('Unknown model.');
-    expect(loadModel(kv)).toBe('claude-sonnet-5-6');
+    expect(loadModel(kv)).toBe('claude-haiku-5-5');
     saveModel(kv);
     expect(loadModel(kv)).toBe(DEFAULT_MODEL);
     kv.put('conversation:model', 'claude-withdrawn');
