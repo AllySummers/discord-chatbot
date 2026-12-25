@@ -1,22 +1,6 @@
 import { bindings, defineConfig, exports } from 'cf/config';
 
 const worker = 'discord-think-poc';
-const endpoint = process.env.OPENAI_BASE_URL ?? '';
-if (endpoint) {
-  const url = URL.parse(endpoint);
-  if (
-    url?.protocol !== 'https:' ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  ) {
-    throw new Error(
-      'OPENAI_BASE_URL must be an HTTPS API root without credentials, query or fragment.',
-    );
-  }
-}
-
 export default defineConfig({
   worker: {
     name: worker,
@@ -35,12 +19,6 @@ export default defineConfig({
       }),
       AI: bindings.ai(),
       LOADER: bindings.workerLoader(),
-      // Bind these only when set: a bundled OpenAI provider reads
-      // OPENAI_BASE_URL at startup and rejects an empty string.
-      ...(endpoint && {
-        OPENAI_BASE_URL: bindings.text(endpoint),
-        MODEL_API_KEY: bindings.secret(),
-      }),
       DISCORD_BOT_TOKEN: bindings.secret(),
       GATEWAY_ADMIN_SECRET: bindings.secret(),
       DISCORD_APPLICATION_ID: bindings.text(

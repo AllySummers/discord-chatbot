@@ -1,6 +1,5 @@
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createAI } from 'agents/models/ai-sdk';
 import type { LanguageModel } from 'ai';
 import type { Env } from './env';
@@ -69,20 +68,7 @@ export const generationOptions = (
   },
 });
 
-export const modelConfigured = (env: Env): boolean =>
-  env.OPENAI_BASE_URL ? !!env.MODEL_API_KEY : !!env.AI;
-
 export const modelFor = (env: Env, id: ModelId): LanguageModel => {
-  if (!modelConfigured(env)) {
-    throw new Error('Invalid model configuration.');
-  }
-  if (env.OPENAI_BASE_URL) {
-    return createOpenAICompatible({
-      name: 'configured',
-      baseURL: env.OPENAI_BASE_URL,
-      apiKey: env.MODEL_API_KEY,
-    }).chatModel(id);
-  }
   const ai = createAI({
     binding: env.AI,
     gateway: { collectLog: false, skipCache: true },

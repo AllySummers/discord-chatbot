@@ -1,6 +1,5 @@
 import { Hono } from 'hono';
 import type { Env } from './env';
-import { modelConfigured } from './model';
 import { channelIds, snowflake } from './policy';
 
 const app = new Hono<{ Bindings: Env }>();
@@ -40,7 +39,7 @@ app.post('/admin/gateway/:action', async (c) => {
           ...channelIds(env.DISCORD_AMBIENT_CHANNEL_IDS),
         ].every((id) => allowed.includes(id)) ||
         !env.LOADER ||
-        !modelConfigured(env)
+        !env.AI
       ) {
         return c.text('Not configured', 503);
       }
