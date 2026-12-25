@@ -3,13 +3,8 @@ allowBuilds:
   esbuild: false
   workerd: true
 minimumReleaseAgeExclude:
-  - '@ai-sdk/gateway@4.0.177'
-  - '@ai-sdk/openai-compatible@3.0.110'
-  - '@ai-sdk/provider-utils@5.0.97'
-  - ai@7.1.16
-overrides:
-  # Computer 0.11.5+ avoids recursive exec schemas. Recheck when upgrading Think.
-  '@cloudflare/think@0.26.0>@cloudflare/computer:peer': '0.11.6'
+  - '@cloudflare/workers-types@5.20261223.1'
+  - discord-api-types@0.38.65
 patchedDependencies:
   '@discordkit/core@4.3.0': patches/@discordkit__core@4.3.0.patch
   '@discordkit/gateway@1.0.4': patches/@discordkit__gateway@1.0.4.patch
