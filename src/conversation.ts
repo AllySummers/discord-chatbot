@@ -122,8 +122,12 @@ export class Conversation extends Think<Env> {
       {
         label: 'instructions',
         provider: {
-          get: async () =>
-            `${prompt}\nBot ID: ${this.env.DISCORD_APPLICATION_ID}. Owner ID: ${this.env.DISCORD_OWNER_ID || 'not configured'}. Model: ${loadModel(this.ctx.storage.kv)}.`,
+          get: async () => {
+            const owner = this.env.DISCORD_OWNER_ID;
+            // The prompt already names the owner, so never say there is none.
+            const ownerId = owner ? ` Owner ID: ${owner}.` : '';
+            return `${prompt}\nBot ID: ${this.env.DISCORD_APPLICATION_ID}.${ownerId} Model: ${loadModel(this.ctx.storage.kv)}.`;
+          },
         },
         whenChanged: 'remind',
       },

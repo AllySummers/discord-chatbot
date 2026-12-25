@@ -1,6 +1,6 @@
 # Discord + Cloudflare Think
 
-Experimental single-persona Worker, **not deployed or live-tested**. `discord-think-poc` has its own SQLite Durable Objects and no custom domain. It is not an upgrade of the previous Worker. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. **Only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
+Experimental single-persona Worker, **not live-tested**. This branch deploys to the same `duckpond` Worker and `duckpond.ay.ms` domain as `main`, so deploying one replaces the other (see [Switching with main](#switching-with-main)). The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. **Only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
 
 ```text
 Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
@@ -13,10 +13,10 @@ Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
 
 ## Manual setup (later)
 
-1. Use a separate test bot and synthetic data. Otherwise stop the old Gateway before connecting the same bot. One token per isolate; use a new Worker name/namespace when changing identity. Enable Message Content Intent, View Channel, Read Message History, Send Messages, Add Reactions, Attach Files and Send Messages in Threads as needed.
+1. Stop the Gateway before deploying over `main`, and keep one bot token per Worker. Enable Message Content Intent, View Channel, Read Message History, Send Messages, Add Reactions, Attach Files and Send Messages in Threads as needed.
 2. `cp .env.example .env.config` and fill in application/bot ID, guild ID and `DISCORD_CHANNEL_IDS` (comma-separated IDs). Optionally set `DISCORD_OWNER_ID` for recognition, not extra permissions. All three channel lists default to empty. Allowlist only ordinary guild text channels with a suitable shared audience. A public thread needs **both its own ID and its text parent** on the allowlist. DMs, private threads, forums and channels with explicit view/history denials are unsupported.
 3. `DISCORD_AMBIENT_CHANNEL_IDS` opts specific allowed IDs into ambient inference. `DISCORD_SHARED_CHANNEL_IDS` is a separate optional subset: **all** listed channels/threads can read one another. Leave blank for current-channel-only reads. Set it only after verifying identical audiences and history permissions. This is an operator assertion, not requester-aware Discord permission calculation. Recheck after permission changes. Don't reuse storage across audiences: previously read content may remain in transcripts, files and summaries.
-4. Put only `DISCORD_BOT_TOKEN` and a different random `GATEWAY_ADMIN_SECRET` (at least 32 characters) in ignored `.dev.vars` for local use and `.env.deploy` for deployment. For Claude, store your Anthropic key in AI Gateway, not in these files (see [Model and limits](#model-and-limits)). Never put secrets in `.env.config` or the prompt. Use fresh files, not secrets from the old deployment.
+4. Put only `DISCORD_BOT_TOKEN` and a different random `GATEWAY_ADMIN_SECRET` (at least 32 characters) in ignored `.dev.vars` for local use and `.env.deploy` for deployment. For Claude, store your Anthropic key in AI Gateway, not in these files (see [Model and limits](#model-and-limits)). Never put secrets in `.env.config` or the prompt. `main` reads the same `.env.config` and `.env.deploy`, so keep its `CMA_*` settings and secrets in them.
 
 ```sh
 mise install
@@ -25,12 +25,28 @@ mise run typecheck
 mise run lint
 mise run build             # cf build
 mise run dev               # cf dev; bindings can still reach paid services
-# Only after checking Cloudflare account, billing, test bot and unused Worker name:
+# Only after checking Cloudflare account and billing, and stopping the Gateway:
 mise run deploy --dry-run  # cf deploy --dry-run
 mise run deploy            # cf deploy --secrets-file .env.deploy
 ```
 
 Authenticate the **cf** CLI before deployment. The Gateway starts disabled. On the new origin, `GET /health` is public. Use `POST /admin/gateway/start`, `/status` or `/stop` under that same prefix, with `Authorization: Bearer <GATEWAY_ADMIN_SECRET>`. No public agent router, chat, webhook or tool endpoints. Stopping the Gateway does not cancel scheduled or already accepted work. See [Gateway recovery](docs/gateway.md) and the [future smoke checklist](docs/discord-smoke.md).
+
+## Switching with main
+
+Both directions use the same steps, so that nothing is mid-reply during the swap:
+
+1. `POST https://duckpond.ay.ms/admin/gateway/stop` with `Authorization: Bearer <GATEWAY_ADMIN_SECRET>`.
+2. Check out the branch to deploy and run `mise run deploy`. On `main` this also updates the Claude Managed Agents agent.
+3. `POST https://duckpond.ay.ms/admin/gateway/start` with the same header.
+
+Nothing is imported between the two. While this branch is live:
+
+- Memory starts blank. `main` keeps its memory in Claude, and the Worker keeps the record of which channel uses which.
+- `main`'s scheduled reminders are not sent. One that comes due is postponed an hour at a time, to be sent late after `main` is back.
+- It answers only in the channels in `DISCORD_CHANNEL_IDS`.
+
+The `ChannelScheduler`, `IngressAgent` and `ChatSdkStateAgent` classes exist only to keep `main`'s stored data. Deleting one would delete that data. A round trip has not been tested.
 
 ## Model and limits
 
@@ -46,7 +62,7 @@ The Worker holds no Anthropic key. To move to Cloudflare billing later, buy AI G
 
 **OpenAI and Gemini** models use the same gateway, by their `openai/...` and `google/...` IDs in `MODELS`. Without a stored key for the provider they are paid from AI Gateway credits (Cloudflare adds a 5% fee to credit purchases), so buy credits and turn **Unified Billing for third-party providers** on. Claude keeps using its stored key, but if that key goes missing it will then fall back to credits too. OpenAI is called through the Responses API with `store: false`; Gemini is called by name, which keeps the thought signatures its tool calls need.
 
-Verify streaming, tool schemas and context length with the chosen model. All model context, including tool results, goes to that provider. Gateway log collection and caching are disabled on these requests; check provider/account retention separately.
+Verify streaming, tool schemas and context length with the chosen model. All model context, including tool results, goes to that provider. Gateway caching is off. Its logs record the model, tokens and cost of each request but not the message text; check provider/account retention separately.
 
 Per conversation: 6 explicit admissions/minute, 300/day, at most 10 queued or running; ambient 1/minute, 30/day, two-second collection window, two-minute post-write cooldown, no admission while busy. The latest 20 events are bounded locally; at most four short recent excerpts from ten minutes accompany a trigger. No separate classifier. Skipped events don't themselves trigger inference, but excerpts may appear later. Silent turns still cost money.
 

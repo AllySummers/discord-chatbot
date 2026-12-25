@@ -1,10 +1,11 @@
 import { bindings, defineConfig, exports } from 'cf/config';
 
-const worker = 'discord-think-poc';
+const worker = 'duckpond';
 export default defineConfig({
   worker: {
     name: worker,
     entrypoint: './src/index.ts',
+    domains: ['duckpond.ay.ms'],
     compatibilityDate: '2026-12-16',
     compatibilityFlags: ['nodejs_compat', 'fetch_redirect_error'],
     observability: { enabled: false },
@@ -37,6 +38,10 @@ export default defineConfig({
     exports: {
       DiscordGatewayDO: exports.durableObject({ storage: 'sqlite' }),
       Conversation: exports.durableObject({ storage: 'sqlite' }),
+      // Only `main` uses these. Keeping them keeps their stored data.
+      ChannelScheduler: exports.durableObject({ storage: 'sqlite' }),
+      IngressAgent: exports.durableObject({ storage: 'sqlite' }),
+      ChatSdkStateAgent: exports.durableObject({ storage: 'sqlite' }),
     },
   },
 });

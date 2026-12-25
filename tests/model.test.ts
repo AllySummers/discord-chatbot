@@ -61,7 +61,8 @@ describe('model routing', () => {
     expect(headers.has('x-api-key')).toBe(false);
     expect(headers.has('authorization')).toBe(false);
     expect(headers.get('cf-aig-skip-cache')).toBe('true');
-    expect(headers.get('cf-aig-collect-log')).toBe('false');
+    expect(headers.get('cf-aig-collect-log')).toBe('true');
+    expect(headers.get('cf-aig-collect-log-payload')).toBe('false');
     expect(JSON.parse(await new Response(init.body).text())).toMatchObject({
       model: 'claude-opus-5-6',
       max_tokens: 8192,

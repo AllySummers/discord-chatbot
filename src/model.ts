@@ -69,15 +69,20 @@ export const generationOptions = (
 });
 
 export const modelFor = (env: Env, id: ModelId): LanguageModel => {
+  const claude = id.startsWith('claude-');
   const ai = createAI({
     binding: env.AI,
-    gateway: { collectLog: false, skipCache: true },
+    // Requests paid with Cloudflare credits are always logged, without message
+    // text. Claude uses your own key, so it is logged only if asked.
+    gateway: { collectLog: true, skipCache: true },
   });
   // AI Gateway supplies the real credential: your stored key, or Cloudflare
   // credits. This placeholder is removed before the request leaves the Worker.
   const apiKey = 'cloudflare';
-  if (id.startsWith('claude-')) {
-    return ai(createAnthropic({ apiKey })(id));
+  if (claude) {
+    // Log the model, tokens and cost, never the message text.
+    const headers = { 'cf-aig-collect-log-payload': 'false' };
+    return ai(createAnthropic({ apiKey, headers })(id));
   }
   if (id.startsWith('openai/')) {
     // Tool calls on the newest OpenAI models need the Responses API, which

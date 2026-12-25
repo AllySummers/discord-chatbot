@@ -1,6 +1,6 @@
 # Future manual checks (not run)
 
-Use a separate disposable Worker, bot and test guild with synthetic messages. Confirm account limits and provider logging before spending money. Do not start a second Gateway for the same bot.
+These run against whatever `duckpond` is connected to, so prefer channels where test messages are fine. Confirm account limits and provider logging before spending money. Do not start a second Gateway for the same bot.
 
 1. Confirm `/health`, admin rejection without a bearer token, and no agent, webhook or submission routes. Start the new Gateway and check `/admin/gateway/status` for `ready`. Check the application ID, Message Content intent and channel permissions if not ready.
 2. Mention and reply without pinging. Try reaction-only and silent turns, explicit-only channels, ambient bursts and cooldown. Verify no automatic final text, no role/everyone pings and no processing of bots, webhooks, DMs, private threads or unlisted channels.

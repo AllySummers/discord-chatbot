@@ -14,6 +14,6 @@ The shared Discordkit REST session is locked to one bot token per isolate, rejec
 
 The conversation Scheduler handles each one-shot using `schedule:<schedule ID>`, independent of retry time. Agent wake-ups use the original creator and source message, not the last speaker. Exact messages bypass inference and share the write guard. A callback can wait for an active Think turn to settle before it runs. Scheduler retries can repair failed delivery attempts before a write is reserved and sends Discord rejected with a 4xx, not ambiguous sends. Stopping the Gateway stops ingress, **not** pending schedules or accepted turns. Cancel schedules before retiring an experiment.
 
-This is an independent Worker with new storage, not an in-place upgrade. Do not repoint it at the previous Worker or attach a second Gateway to the same bot. No old sessions, webhook routes, interactive component IDs or memories are migrated.
+This branch deploys over the same Worker as `main`, so both share one Gateway object. Stop it before each deploy and start it after ([steps](../README.md#switching-with-main)). No sessions, webhook routes, interactive component IDs or memories are migrated between them.
 
-Schedules created in the former separate scheduler are not migrated into the conversation. If any exist, cancel or recreate them before using this version.
+Schedules in `main`'s separate scheduler are not migrated into the conversation. This branch keeps them unsent until `main` is deployed again.
