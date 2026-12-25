@@ -7,7 +7,7 @@ Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
                                            Conversation (Think, guild:channel/thread)
                                              |-- durable submissions, session, memory
                                              |-- AI SDK model + Computer workspace
-                                             |-- guarded Discord REST / MemeGen tools
+                                             |-- guarded Discord REST / MemeGen tools, Memeboat MCP
                                              `-- Agent Scheduler -> durable callbacks
 ```
 
@@ -66,7 +66,7 @@ Verify streaming, tool schemas and context length with the chosen model. All mod
 
 Per conversation: 6 explicit admissions/minute, 300/day, at most 10 queued or running; ambient 1/minute, 30/day, two-second collection window, two-minute post-write cooldown, no admission while busy. The latest 20 events are bounded locally; at most four short recent excerpts from ten minutes accompany a trigger. No separate classifier. Skipped events don't themselves trigger inference, but excerpts may appear later. Silent turns still cost money.
 
-Turns have a 15-minute deadline from admission, 10 model steps, 8,192 output tokens per generation including thinking, no model retries requested, 10 custom calls and 3 writes (including scheduling; typing is separate from writes). Built-in tools are not custom calls. Compaction at 32,000 estimated tokens retains about 8,000 recent tokens and makes an additional bounded model request. Recovery, storage, Dynamic Workers and scheduled turns may incur costs. **No equivalent of the old $0.25 session cap**: configure provider/account limits and monitor usage before enabling ambient participation.
+Turns have a 15-minute deadline from admission, 10 model steps, 8,192 output tokens per generation including thinking, no model retries requested, 10 custom calls and 3 writes (including scheduling; typing is separate from writes). Built-in tools and MCP tools are not custom calls. Compaction at 32,000 estimated tokens retains about 8,000 recent tokens and makes an additional bounded model request. Recovery, storage, Dynamic Workers and scheduled turns may incur costs. **No equivalent of the old $0.25 session cap**: configure provider/account limits and monitor usage before enabling ambient participation.
 
 ## Tools and persistence
 
@@ -82,6 +82,8 @@ All 19 custom tools are registered with Think via AI SDK tool definitions. Their
 | `discord_list_channels`, `discord_search_messages`, `discord_list_threads`                       | Filtered discovery. Search one authorised channel at a time. Thread listing needs parent and thread in the shared set; archived results filter the requested page.                                                                                                                                        |
 | `discord_schedule_create`, `discord_schedule_list`, `discord_schedule_cancel`                    | One-time only, up to 50 pending per channel and 366 days ahead. Channel-visible; only creator cancels. Message mode posts fixed text without inference; agent mode durably submits a task (queue ceiling 100).                                                                                            |
 | `meme_search_templates`, `meme_get_template`, `meme_generate`                                    | External MemeGen receives queries and captions. Generated images limited to 8 MiB.                                                                                                                                                                                                                        |
+
+[Memeboat's MCP server](https://memebo.at/ai) is a second meme source for templates MemeGen lacks, and needs no key. Its tools search templates, read one template and create a meme; the bot posts the returned image link. These calls skip the custom tools' typing check, budgets and repeat protection. Memeboat receives queries and captions, publishes every meme on a public page, watermarks images and rate-limits creation by IP.
 
 Regular posts allow user mentions only. No automatic reply pings, role or everyone notifications; edits and scheduled posts suppress mentions. Modal submissions bind to the opener and expire after 15 minutes. Modal buttons stop opening their form 30 days after the message was sent or edited.
 

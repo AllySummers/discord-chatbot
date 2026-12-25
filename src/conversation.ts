@@ -43,7 +43,7 @@ export class Conversation extends Think<Env> {
   public override storeMessages = false;
   public override storeTools = false;
   public override sendReasoning = false;
-  public override includeMcpTools = false;
+  public override waitForMcpConnections = { timeout: 5000 };
   public override workspace = new Workspace({
     storage: this.ctx.storage,
     syncTelemetryEnabled: false,
@@ -86,6 +86,20 @@ export class Conversation extends Think<Env> {
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS recent_messages (
       id TEXT PRIMARY KEY, received_at INTEGER NOT NULL, message TEXT NOT NULL
     )`);
+  }
+
+  // Memeboat's hosted MCP server supplies the meme tools. Not awaited, so an
+  // outage cannot stop the conversation from starting; turns wait briefly.
+  public override onStart() {
+    void this.addMcpServer('memeboat', 'https://memebo.at/mcp', {
+      id: 'memeboat',
+      transport: { type: 'streamable-http' },
+    })
+      // A failed connection is saved, and only an explicit reconnect retries it.
+      .catch(() => this.reconnectMcpServer('memeboat'))
+      .catch((error: unknown) => {
+        console.warn('memeboat: connection failed', error);
+      });
   }
 
   public override getModel() {
