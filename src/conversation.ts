@@ -1,5 +1,3 @@
-import { Workspace } from '@cloudflare/computer';
-import { CodemodeBackend } from '@cloudflare/computer/backends/codemode';
 import {
   Think,
   type Session,
@@ -28,6 +26,7 @@ import {
   type ChannelMessage,
 } from './policy';
 import { scheduledTask, type ScheduledTask } from './scheduling';
+import { createWorkspace } from './workspace';
 
 const MINUTE = 60_000;
 const DAY = 1440 * MINUTE;
@@ -48,26 +47,7 @@ export class Conversation extends Think<Env> {
   // getTools adds Memeboat's tools itself, to replace create_meme.
   public override includeMcpTools = false;
   public override waitForMcpConnections = { timeout: 5000 };
-  public override workspace = new Workspace({
-    storage: this.ctx.storage,
-    syncTelemetryEnabled: false,
-    output: { maxBytes: 8192, keep: 4 },
-    backends: [
-      new CodemodeBackend({
-        loader: this.env.LOADER,
-        globalOutbound: null,
-        root: '/workspace',
-        access: 'read',
-        defaultTimeoutMs: 3000,
-        maxTimeoutMs: 5000,
-        maxCpuMs: 1000,
-        maxCapabilityCalls: 64,
-        maxResultBytes: 16_384,
-        maxStdioBytes: 16_384,
-        maxRetainedExecutions: 5,
-      }),
-    ],
-  });
+  public override workspace = createWorkspace(this.ctx, this.env);
   private lastAdmissionCleanup = 0;
   private lastAttachmentPrune = 0;
   private readonly executions = new Executions(this.ctx.storage, this.env, {
@@ -101,7 +81,9 @@ export class Conversation extends Think<Env> {
 
   // Memeboat's hosted MCP server supplies the meme tools. Not awaited, so an
   // outage cannot stop the conversation from starting; turns wait briefly.
-  public override onStart() {
+  public override async onStart() {
+    // The shell starts here, and a new conversation has no files yet.
+    await this.workspace.fs.mkdir('/workspace', { recursive: true });
     void this.addMcpServer('memeboat', 'https://memebo.at/mcp', {
       id: 'memeboat',
       transport: { type: 'streamable-http' },
