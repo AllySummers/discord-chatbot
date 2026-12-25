@@ -15,7 +15,6 @@ import {
   listPublicArchivedThreads,
   searchGuildMessages,
   triggerTypingIndicator,
-  type Channel,
   type Message,
 } from '@discordkit/client';
 import { jsonSchema, tool as aiTool, type JSONSchema7, type ToolSet } from 'ai';
@@ -33,6 +32,11 @@ import type { ScheduledTask } from './scheduling';
 
 const discordLink =
   /^https:\/\/discord\.com\/channels\/(\d{17,20})\/(\d{17,20})(?:\/(\d{17,20}))?$/;
+const threadTypes = new Set<ChannelType>([
+  ChannelType.ANNOUNCEMENT_THREAD,
+  ChannelType.PUBLIC_THREAD,
+  ChannelType.PRIVATE_THREAD,
+]);
 const channelMention = /^<#(\d{17,20})>$/;
 const channel = z
   .string()
@@ -74,8 +78,6 @@ const emoji = z
 export interface ToolContext {
   guildId: string;
   currentChannel: string;
-  readableChannels: string[];
-  allowedChannels: string[];
   ensureActive: () => void;
   triggeringMessage: string;
   botId: string;
@@ -136,56 +138,6 @@ const tool = <Schema extends z.ZodObject>(definition: {
   },
 });
 
-// Operators must additionally attest to a shared audience. Reject even a
-// single explicit denial of VIEW_CHANNEL or READ_MESSAGE_HISTORY.
-const publicText = (entry: Channel, guildId: string) =>
-  entry.type === ChannelType.GUILD_TEXT &&
-  entry.guildId === guildId &&
-  entry.permissionOverwrites?.every(
-    ({ deny }) =>
-      // oxlint-disable-next-line eslint/no-bitwise -- Discord permission flags
-      /^\d+$/.test(deny) && (BigInt(deny) & (1024n | 65_536n)) === 0n,
-  ) === true;
-
-export const verifyChannel = async (
-  guildId: string,
-  channelId: string,
-  allowed: string[],
-) => {
-  if (!allowed.includes(channelId)) {
-    throw new DiscordToolError('Channel outside configured scope.');
-  }
-  const metadata = await getChannel({ channel: channelId });
-  if (metadata.id === channelId) {
-    if (publicText(metadata, guildId)) {
-      return metadata;
-    }
-    if (
-      metadata.type === ChannelType.PUBLIC_THREAD &&
-      metadata.guildId === guildId &&
-      metadata.parentId &&
-      allowed.includes(metadata.parentId)
-    ) {
-      const parent = await getChannel({ channel: metadata.parentId });
-      if (parent.id === metadata.parentId && publicText(parent, guildId)) {
-        return metadata;
-      }
-    }
-  }
-  throw new DiscordToolError(
-    'Not an authorised guild text channel or public thread.',
-  );
-};
-
-// Recheck before each write so a denial added mid-turn stops the post. This
-// cannot detect a widened audience; that remains an operator check.
-const verifyCurrent = (context: ToolContext) =>
-  verifyChannel(
-    context.guildId,
-    context.currentChannel,
-    context.allowedChannels,
-  );
-
 const resolveChannel = async (
   context: ToolContext,
   channelInput?: string,
@@ -217,14 +169,10 @@ const resolveChannel = async (
     }
     messageId = link?.at(3) ?? message;
   }
-  if (!context.readableChannels.includes(channelId)) {
-    throw new DiscordToolError('Channel outside the configured read scope.');
+  const metadata = await getChannel({ channel: channelId });
+  if (!('guildId' in metadata) || metadata.guildId !== context.guildId) {
+    throw new DiscordToolError('Channel outside this server.');
   }
-  const metadata = await verifyChannel(
-    context.guildId,
-    channelId,
-    context.allowedChannels,
-  );
   return { channelId, messageId, metadata, guildId: context.guildId };
 };
 
@@ -311,7 +259,6 @@ const sendMessage = async (
   replyTo?: string,
 ) => {
   const nonce = await nonceForCall(context.callId);
-  await verifyCurrent(context);
   context.ensureActive();
   const messageBody = {
     ...body,
@@ -328,7 +275,6 @@ const sendMessage = async (
 };
 
 const checkOwnedMessage = async (context: ToolContext, message: string) => {
-  await verifyCurrent(context);
   const request = { channel: context.currentChannel, message };
   const existing = await getChannelMessage(request);
   if (
@@ -401,7 +347,6 @@ const changeReaction =
   (change: typeof createReaction | typeof deleteOwnReaction) =>
   async (context: ToolContext, args: z.output<typeof reactionSchema>) => {
     const target = args.target_message ?? context.triggeringMessage;
-    await verifyCurrent(context);
     context.ensureActive();
     await change({
       channel: context.currentChannel,
@@ -766,7 +711,7 @@ const tools = {
   }),
   discord_get_message: tool({
     description:
-      'Read one message in an authorised channel. Prefer a message link if supplied.',
+      'Read one message in any channel you can see. Prefer a message link if supplied.',
     schema: z.strictObject({ channel, message: messageOrLink }),
     execute: async (context, args) => {
       const entry = await fetchMessage(context, args);
@@ -775,7 +720,7 @@ const tools = {
   }),
   discord_get_attachments: tool({
     description:
-      'Download the files attached to an earlier message in an authorised channel, or retry ones that failed. Each result has the workspace path to open with `read`, or an error.',
+      'Download the files attached to an earlier message in any channel you can see, or retry ones that failed. Each result has the workspace path to open with `read`, or an error.',
     schema: z.strictObject({ channel, message: messageOrLink }),
     execute: async (context, args) => {
       const entry = await fetchMessage(context, args);
@@ -799,7 +744,7 @@ const tools = {
   }),
   discord_recent_messages: tool({
     description:
-      'Read messages in an authorised channel, newest first. Optionally navigate before, after, or around a message ID. Use only when needed for the request.',
+      'Read messages in any channel you can see, newest first. Optionally navigate before, after, or around a message ID. Use only when needed for the request.',
     schema: z.strictObject({
       channel,
       limit,
@@ -834,16 +779,12 @@ const tools = {
     },
   }),
   discord_list_channels: tool({
-    description: 'List authorised text channels, optionally filtering by name.',
+    description:
+      'List the channels you can see in this server, optionally filtering by name.',
     schema: z.strictObject({ query: z.string().max(100).optional() }),
     execute: async (context, args) => {
       const channels = await getGuildChannels({ guild: context.guildId });
       return channels
-        .filter(
-          (entry) =>
-            context.readableChannels.includes(entry.id) &&
-            publicText(entry, context.guildId),
-        )
         .filter(
           (entry) =>
             !args.query ||
@@ -860,7 +801,7 @@ const tools = {
   }),
   discord_search_messages: tool({
     description:
-      'Search the current or a specified authorised channel. Use history around a result to read its context.',
+      'Search the current channel, or another one you can see. Use history around a result to read its context.',
     schema: z.strictObject({
       query: z.string().min(1).max(1024),
       channel_id: messageIdSchema.optional(),
@@ -893,7 +834,7 @@ const tools = {
   }),
   discord_list_threads: tool({
     description:
-      'List authorised active or archived public threads under an authorised text channel (default: current).',
+      'List active threads, or archived public threads, under a channel you can see (default: current).',
     schema: z.strictObject({
       channel,
       archived: z.boolean().default(false),
@@ -901,10 +842,8 @@ const tools = {
     }),
     execute: async (context, args) => {
       const resolved = await resolveChannel(context, args.channel);
-      if (resolved.metadata.type !== ChannelType.GUILD_TEXT) {
-        throw new DiscordToolError(
-          'Specify an authorised parent text channel.',
-        );
+      if (threadTypes.has(resolved.metadata.type)) {
+        throw new DiscordToolError('Specify the parent channel, not a thread.');
       }
       const result = args.archived
         ? await listPublicArchivedThreads({
@@ -915,9 +854,7 @@ const tools = {
       const threads = result.threads.filter(
         (entry) =>
           entry.parentId === resolved.channelId &&
-          entry.type === ChannelType.PUBLIC_THREAD &&
-          entry.guildId === context.guildId &&
-          context.readableChannels.includes(entry.id),
+          entry.guildId === context.guildId,
       );
       return {
         threads: threads.slice(0, args.limit).map((entry) => ({
@@ -929,7 +866,7 @@ const tools = {
     },
   }),
   discord_get_channel: tool({
-    description: 'Read the name and topic of an authorised channel.',
+    description: 'Read the name and topic of any channel you can see.',
     schema: z.strictObject({ channel }),
     execute: async (context, args) => {
       const resolved = await resolveChannel(context, args.channel);
@@ -942,7 +879,7 @@ const tools = {
   }),
   discord_list_pins: tool({
     description:
-      'Read pinned messages in an authorised channel, newest pin first.',
+      'Read pinned messages in any channel you can see, newest pin first.',
     schema: z.strictObject({ channel, limit }),
     execute: async (context, args) => {
       const resolved = await resolveChannel(context, args.channel);

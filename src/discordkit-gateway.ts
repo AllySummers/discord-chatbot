@@ -9,7 +9,6 @@ import * as z from 'zod';
 import { configureDiscord } from './discordkit-rest';
 import type { Env } from './env';
 import {
-  allowedChannel,
   type ChannelMessage,
   parseGatewayInteraction,
   parseGatewayMessage,
@@ -166,20 +165,18 @@ export class DiscordkitGateway extends DurableObject<Env> {
       connection.onDispatch(({ type, data }) => {
         // Each parser rejects the event types it does not handle.
         const event = { type: `GATEWAY_${type}`, data };
-        const allowed = ({ guildId, channelId }: ChannelMessage) =>
-          allowedChannel(this.env, guildId, channelId);
         const submission = parseModalSubmission(event, this.env);
-        if (submission && allowed(submission.message)) {
+        if (submission) {
           this.ctx.waitUntil(this.handleModalSubmission(submission));
           return;
         }
         const interaction = parseGatewayInteraction(event, this.env);
-        if (interaction && allowed(interaction.message)) {
+        if (interaction) {
           this.ctx.waitUntil(this.handleInteraction(interaction));
           return;
         }
         const message = parseGatewayMessage(event, this.env);
-        if (message && allowed(message)) {
+        if (message) {
           this.ctx.waitUntil(this.deliver(message));
         }
       });
@@ -271,9 +268,7 @@ export class DiscordkitGateway extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
   }
 
-  private async deliver(
-    message: ReturnType<typeof parseGatewayMessage> & {},
-  ): Promise<void> {
+  private async deliver(message: ChannelMessage): Promise<void> {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         // oxlint-disable-next-line eslint/no-await-in-loop -- retry a failed handoff

@@ -24,8 +24,5 @@ export interface Env {
   GITHUB_TOKEN: string;
   DISCORD_APPLICATION_ID: string;
   DISCORD_GUILD_ID: string;
-  DISCORD_CHANNEL_IDS: string;
-  DISCORD_SHARED_CHANNEL_IDS?: string;
-  DISCORD_AMBIENT_CHANNEL_IDS?: string;
   DISCORD_OWNER_ID?: string;
 }

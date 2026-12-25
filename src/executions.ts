@@ -4,7 +4,7 @@ import { describeDiscordRestError } from './discord-rest';
 import type { ToolContext, DiscordCall } from './discord-tools';
 import { configureDiscord, DiscordToolError } from './discordkit-rest';
 import type { Env } from './env';
-import { channelIds, readableChannels, snowflake } from './policy';
+import { snowflake } from './policy';
 
 // Buttons on older messages stop opening their modal after this.
 const MODAL_DEFINITION_MS = 30 * 86_400_000;
@@ -162,10 +162,8 @@ export class Executions {
         ensureActive();
         const context: ToolContext = {
           ensureActive,
-          allowedChannels: channelIds(this.env.DISCORD_CHANNEL_IDS),
           guildId,
           currentChannel: channelId,
-          readableChannels: readableChannels(this.env, channelId),
           botId: this.env.DISCORD_APPLICATION_ID,
           userId: turn.requesterId,
           triggeringMessage: turn.triggeringMessage,

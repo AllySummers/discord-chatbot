@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Env } from './env';
-import { channelIds, snowflake } from './policy';
+import { snowflake } from './policy';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -26,25 +26,17 @@ app.post('/admin/gateway/:action', async (c) => {
       return c.json(await gateway.status());
     case 'stop':
       return c.json(await gateway.stop());
-    case 'start': {
-      const allowed = channelIds(env.DISCORD_CHANNEL_IDS);
+    case 'start':
       if (
         !snowflake(env.DISCORD_APPLICATION_ID) ||
         !snowflake(env.DISCORD_GUILD_ID) ||
         (env.DISCORD_OWNER_ID && !snowflake(env.DISCORD_OWNER_ID)) ||
-        !allowed.length ||
-        !allowed.every((id) => snowflake(id)) ||
-        ![
-          ...channelIds(env.DISCORD_SHARED_CHANNEL_IDS),
-          ...channelIds(env.DISCORD_AMBIENT_CHANNEL_IDS),
-        ].every((id) => allowed.includes(id)) ||
         !env.LOADER ||
         !env.AI
       ) {
         return c.text('Not configured', 503);
       }
       return c.json(await gateway.start());
-    }
     default:
       return c.notFound();
   }

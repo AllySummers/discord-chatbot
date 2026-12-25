@@ -1,6 +1,6 @@
 import { getAgentByName } from 'agents';
 import type { Env } from './env';
-import { allowedChannel } from './policy';
+import { inServer } from './policy';
 
 export const conversationFor = (
   env: Env,
@@ -12,8 +12,8 @@ export const conversationFor = (
     channelId: string;
   },
 ) => {
-  if (!allowedChannel(env, guildId, channelId)) {
-    throw new Error('Channel outside configured scope.');
+  if (!inServer(env, guildId, channelId)) {
+    throw new Error('Channel outside the configured server.');
   }
   return getAgentByName(env.CONVERSATIONS, `${guildId}:${channelId}`);
 };

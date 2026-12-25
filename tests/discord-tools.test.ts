@@ -10,8 +10,6 @@ const context = () => {
     guildId: '100000000000000001',
     currentChannel: '100000000000000002',
     triggeringMessage: '100000000000000003',
-    readableChannels: ['100000000000000002'],
-    allowedChannels: ['100000000000000002'],
     ensureActive: vi.fn<() => void>(),
     callId: 'test-call',
     botId: '100000000000000004',
@@ -37,14 +35,11 @@ const runTool = async (name: string, input: unknown, ctx = context()) =>
   );
 
 const channelLookup = /\/channels\/\d+$/;
-const channel = (deny = '0') =>
+const channel = () =>
   Response.json({
     id: '100000000000000002',
     type: 0,
     guild_id: '100000000000000001',
-    permission_overwrites: [
-      { id: '100000000000000001', type: 0, allow: '0', deny },
-    ],
   });
 const posts = (fetchMock: ReturnType<typeof vi.fn<typeof fetch>>) =>
   fetchMock.mock.calls
@@ -280,14 +275,44 @@ describe('Discord tools', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('rechecks channel access before writing', async () => {
+  it('reads another channel by link', async () => {
+    const other = '100000000000000008';
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockImplementation(async () => channel('1024'));
+      .mockImplementation(async (input) =>
+        channelLookup.test(String(input)) ? channel() : Response.json([]),
+      );
     vi.stubGlobal('fetch', fetchMock);
     await expect(
-      runTool('discord_send_message', { content: 'hello' }),
-    ).rejects.toThrow('Not an authorised');
-    expect(posts(fetchMock)).toEqual([]);
+      runTool('discord_recent_messages', {
+        channel: `https://discord.com/channels/100000000000000001/${other}`,
+      }),
+    ).resolves.toEqual([]);
+    expect(String(fetchMock.mock.calls.at(-1)![0])).toContain(
+      `/channels/${other}/messages`,
+    );
+  });
+
+  it('works in private threads but not in other servers', async () => {
+    const serve = (guildId: string) =>
+      vi.stubGlobal(
+        'fetch',
+        vi.fn<typeof fetch>().mockImplementation(async () =>
+          Response.json({
+            id: '100000000000000002',
+            type: 12,
+            guild_id: guildId,
+            name: 'secret plans',
+          }),
+        ),
+      );
+    serve('100000000000000001');
+    await expect(runTool('discord_get_channel', {})).resolves.toMatchObject({
+      name: 'secret plans',
+    });
+    serve('100000000000000009');
+    await expect(runTool('discord_get_channel', {})).rejects.toThrow(
+      'outside this server',
+    );
   });
 });
