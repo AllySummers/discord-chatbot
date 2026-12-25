@@ -5,7 +5,6 @@ import type { ToolContext, DiscordCall } from './discord-tools';
 import { configureDiscord, DiscordToolError } from './discordkit-rest';
 import type { Env } from './env';
 import { channelIds, readableChannels, snowflake } from './policy';
-import type { ScheduledTask } from './scheduling';
 
 // Buttons on older messages stop opening their modal after this.
 const MODAL_DEFINITION_MS = 30 * 86_400_000;
@@ -30,11 +29,10 @@ export class Executions {
   constructor(
     private readonly storage: DurableObjectStorage,
     private readonly env: Env,
-    private readonly schedules: {
-      create: (task: ScheduledTask, at: string) => Promise<unknown>;
-      list: () => Promise<unknown>;
-      cancel: (id: string, userId: string) => Promise<boolean>;
-    },
+    private readonly host: Pick<
+      ToolContext,
+      'schedules' | 'createMemeboatMeme'
+    >,
   ) {
     configureDiscord(env.DISCORD_BOT_TOKEN);
     storage.sql.exec(`CREATE TABLE IF NOT EXISTS discord_calls (
@@ -177,7 +175,7 @@ export class Executions {
               Date.now() + MODAL_DEFINITION_MS,
             );
           },
-          schedules: this.schedules,
+          ...this.host,
         };
         result = await definition.run(context, input);
         if (write) {

@@ -1,7 +1,7 @@
 /* oxlint-disable vitest/no-conditional-in-test -- route mocked HTTP requests */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { discord } from '@discordkit/client';
-import { discordTools } from '../src/discord-tools';
+import { discordTools, type ToolContext } from '../src/discord-tools';
 import { configureDiscord } from '../src/discordkit-rest';
 
 const context = () => {
@@ -18,6 +18,7 @@ const context = () => {
     userId: '100000000000000005',
     scheduled: false,
     saveModal: vi.fn<() => Promise<void>>(),
+    createMemeboatMeme: vi.fn<ToolContext['createMemeboatMeme']>(),
     schedules: {
       create: vi.fn<() => Promise<unknown>>(),
       list: vi.fn<() => Promise<unknown>>(),
@@ -51,6 +52,29 @@ const posts = (fetchMock: ReturnType<typeof vi.fn<typeof fetch>>) =>
     )
     .map(([, init]) => init);
 
+const attachment = (fetchMock: ReturnType<typeof vi.fn<typeof fetch>>) =>
+  (posts(fetchMock)[0]!.body as FormData).get('files[0]') as File;
+
+// Serves a meme image, MemeGen's create request and the Discord calls around it.
+const serveMeme = (imageUrl: string, type: string) => {
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    const url = String(input);
+    if (url === 'https://api.memegen.link/images') {
+      return Response.json({ url: imageUrl });
+    }
+    if (url === imageUrl) {
+      return new Response(new Uint8Array([1, 2, 3]), {
+        headers: { 'content-type': type },
+      });
+    }
+    return channelLookup.test(url)
+      ? channel()
+      : Response.json({ id: '100000000000000004' });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+};
+
 describe('Discord tools', () => {
   afterEach(() => {
     discord.clearSession();
@@ -58,31 +82,51 @@ describe('Discord tools', () => {
   });
 
   it('uses a filename matching the downloaded image type', async () => {
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockImplementation(async (input) => {
-        const url = String(input);
-        if (url === 'https://api.memegen.link/images') {
-          return Response.json({ url: 'https://api.memegen.link/image.jpg' });
-        }
-        if (url === 'https://api.memegen.link/image.jpg') {
-          return new Response(new Uint8Array([1, 2, 3]), {
-            headers: { 'content-type': 'image/jpeg' },
-          });
-        }
-        if (channelLookup.test(url)) {
-          return channel();
-        }
-        return Response.json({ id: '100000000000000004' });
-      });
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = serveMeme(
+      'https://api.memegen.link/image.jpg',
+      'image/jpeg',
+    );
     await runTool('meme_generate', {
       template_id: 'test',
       text: ['hello'],
       extension: 'jpg',
     });
-    const form = posts(fetchMock)[0]?.body as FormData;
-    expect((form.get('files[0]') as File).name).toBe('meme.jpg');
+    expect(attachment(fetchMock).name).toBe('meme.jpg');
+  });
+
+  it('attaches a Memeboat meme and keeps Discord fields out of its request', async () => {
+    const imageUrl = 'https://memebo.at/api/og-image/test.webp';
+    const fetchMock = serveMeme(imageUrl, 'image/webp');
+    const ctx = context();
+    ctx.createMemeboatMeme.mockResolvedValue({
+      content: [{ type: 'text', text: JSON.stringify({ imageUrl }) }],
+    });
+    const meme = { template: 'skibidi', texts: ['hello'] };
+    await runTool('memeboat_create_meme', { ...meme, caption: 'look' }, ctx);
+    expect(ctx.createMemeboatMeme).toHaveBeenCalledWith(meme);
+    expect(attachment(fetchMock).name).toBe('meme.webp');
+  });
+
+  it.each([
+    ['Meme generation failed: Rate limited', 'Rate limited', true],
+    [
+      'unexpected image URL',
+      '{"imageUrl":"https://example.com/a.webp"}',
+      false,
+    ],
+  ])('posts nothing after "%s"', async (message, text, isError) => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    const ctx = context();
+    ctx.createMemeboatMeme.mockResolvedValue({
+      isError,
+      content: [{ type: 'text', text }],
+    });
+    const meme = { template: 'skibidi', texts: ['hello'] };
+    await expect(runTool('memeboat_create_meme', meme, ctx)).rejects.toThrow(
+      message,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('sends replies with stable nonces and suppresses scheduled mentions', async () => {

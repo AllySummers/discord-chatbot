@@ -79,6 +79,11 @@ export interface ToolContext {
   botId: string;
   callId: string;
   saveModal: (id: string, modal: StoredModal) => Promise<void>;
+  /** Returns an MCP tool result whose first text block is the meme as JSON. */
+  createMemeboatMeme: (meme: Record<string, unknown>) => Promise<{
+    isError?: boolean;
+    content: Array<{ type: string; text?: string }>;
+  }>;
   schedules: {
     create: (task: ScheduledTask, at: string) => Promise<unknown>;
     list: () => Promise<unknown>;
@@ -356,10 +361,67 @@ const imageExtensions: Record<string, string> = {
   'image/webp': 'webp',
 };
 
+const memeOrigins = new Set(['https://api.memegen.link', 'https://memebo.at']);
+
+// Download a generated meme from its service and attach it.
+const postMeme = async (
+  context: ToolContext,
+  url: string,
+  args: { caption?: string; reply_to?: string },
+) => {
+  const imageUrl = new URL(url);
+  if (
+    !memeOrigins.has(imageUrl.origin) ||
+    imageUrl.username ||
+    imageUrl.password
+  ) {
+    throw new DiscordToolError('Meme API returned an unexpected image URL.');
+  }
+  context.ensureActive();
+  const imageResponse = await fetch(imageUrl, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
+  const imageType = imageResponse.headers.get('content-type')?.split(';')[0];
+  if (!imageResponse.ok || !imageType?.startsWith('image/')) {
+    throw new DiscordToolError('Could not download the generated meme image.');
+  }
+  const maxImageBytes = 8 * 1024 * 1024;
+  const chunks: Array<Uint8Array<ArrayBuffer>> = [];
+  let size = 0;
+  for await (const chunk of imageResponse.body ?? []) {
+    size += chunk.byteLength;
+    if (size > maxImageBytes) {
+      break;
+    }
+    chunks.push(chunk);
+  }
+  if (size === 0 || size > maxImageBytes) {
+    throw new DiscordToolError(
+      'Generated meme image is empty or too large to attach.',
+    );
+  }
+  const sent = await sendMessage(
+    context,
+    {
+      ...(args.caption && { content: args.caption }),
+      files: [
+        {
+          filename: `meme.${imageExtensions[imageType] ?? 'bin'}`,
+          content: new Blob(chunks, { type: imageType }),
+          contentType: imageType,
+        },
+      ],
+    },
+    args.reply_to,
+  );
+  return { message_id: sent.id, image_url: imageUrl.href };
+};
+
 const tools = {
   discord_start_typing: tool({
     description:
-      'Show the typing indicator in this channel. You MUST call this before discord_send_message or meme_generate, which fail until you have. Call it on its own as soon as you decide to reply or make a meme, before writing the message or captions. Once per turn is enough.',
+      'Show the typing indicator in this channel. You MUST call this before discord_send_message, meme_generate or memeboat_create_meme, which fail until you have. Call it on its own as soon as you decide to reply or make a meme, before writing the message or captions. Once per turn is enough.',
     schema: z.strictObject({}),
     execute: async (context) => {
       await triggerTypingIndicator({ channel: context.currentChannel });
@@ -537,66 +599,59 @@ const tools = {
       ) {
         throw new DiscordToolError('Meme API returned an invalid image URL.');
       }
-      const imageUrl = new URL(result.url);
-      if (
-        imageUrl.origin !== 'https://api.memegen.link' ||
-        imageUrl.username ||
-        imageUrl.password
-      ) {
+      return postMeme(context, result.url, args);
+    },
+  }),
+  memeboat_create_meme: tool({
+    description:
+      'Generate a meme from a Memeboat template and attach the image to the current channel. You MUST call discord_start_typing first. Find the template with tool_memeboat_search_meme_templates, use its suggested caption count and put captions in order. This also publishes a public web page showing the captions.',
+    schema: z.strictObject({
+      template: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .describe('Template slug from the Memeboat search.'),
+      texts: z.array(z.string().trim().min(1).max(200)).min(1).max(10),
+      style: z
+        .string()
+        .trim()
+        .min(1)
+        .max(60)
+        .optional()
+        .describe("One of the template's availableStyles."),
+      layout: z.enum(['default', 'top']).optional(),
+      font: z.string().trim().min(1).max(80).optional(),
+      effects: z
+        .array(z.string().trim().min(1).max(40))
+        .max(3)
+        .optional()
+        .describe(
+          'Picture effects, such as deep-fry, nuked, needs-more-jpeg, bulge, swirl, vaporwave, glitch or vhs.',
+        ),
+      wide: z
+        .int()
+        .min(1)
+        .max(3)
+        .optional()
+        .describe('Stretch the picture sideways, from 1 to 3.'),
+      caption: content
+        .optional()
+        .describe('Optional message to send with the meme.'),
+      reply_to: messageIdSchema.optional(),
+    }),
+    write: true,
+    needsTyping: true,
+    execute: async (context, { caption, reply_to, ...meme }) => {
+      const result = await context.createMemeboatMeme(meme);
+      const text = result.content[0]?.text;
+      if (result.isError || !text) {
         throw new DiscordToolError(
-          'Meme API returned an unexpected image URL.',
+          `Meme generation failed: ${text?.slice(0, 300) ?? 'no image link returned'}`,
         );
       }
-      context.ensureActive();
-      const imageResponse = await fetch(imageUrl, {
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-      });
-      const imageType = imageResponse.headers
-        .get('content-type')
-        ?.split(';')[0];
-      if (!imageResponse.ok || !imageType?.startsWith('image/')) {
-        throw new DiscordToolError(
-          'Could not download the generated meme image.',
-        );
-      }
-      const maxImageBytes = 8 * 1024 * 1024;
-      const { body } = imageResponse;
-      if (!body) {
-        throw new DiscordToolError('Generated meme image is empty.');
-      }
-      const chunks: Array<Uint8Array<ArrayBuffer>> = [];
-      let size = 0;
-      for await (const chunk of body) {
-        size += chunk.byteLength;
-        if (size > maxImageBytes) {
-          throw new DiscordToolError(
-            'Generated meme image is empty or too large to attach.',
-          );
-        }
-        chunks.push(chunk);
-      }
-      const image = new Blob(chunks, { type: imageType });
-      if (image.size === 0) {
-        throw new DiscordToolError(
-          'Generated meme image is empty or too large to attach.',
-        );
-      }
-      const sent = await sendMessage(
-        context,
-        {
-          ...(args.caption && { content: args.caption }),
-          files: [
-            {
-              filename: `meme.${imageExtensions[imageType] ?? 'bin'}`,
-              content: image,
-              contentType: imageType,
-            },
-          ],
-        },
-        args.reply_to,
-      );
-      return { message_id: sent.id, image_url: imageUrl.href };
+      const { imageUrl } = JSON.parse(text);
+      return postMeme(context, imageUrl, { caption, reply_to });
     },
   }),
   discord_edit_message: tool({

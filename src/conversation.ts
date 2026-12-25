@@ -43,6 +43,8 @@ export class Conversation extends Think<Env> {
   public override storeMessages = false;
   public override storeTools = false;
   public override sendReasoning = false;
+  // getTools adds Memeboat's tools itself, to replace create_meme.
+  public override includeMcpTools = false;
   public override waitForMcpConnections = { timeout: 5000 };
   public override workspace = new Workspace({
     storage: this.ctx.storage,
@@ -67,9 +69,16 @@ export class Conversation extends Think<Env> {
   private lastAdmissionCleanup = 0;
   private lastAttachmentPrune = 0;
   private readonly executions = new Executions(this.ctx.storage, this.env, {
-    create: (task, at) => this.createSchedule(task, at),
-    list: () => this.listChannelSchedules(),
-    cancel: (id, userId) => this.cancelChannelSchedule(id, userId),
+    schedules: {
+      create: (task, at) => this.createSchedule(task, at),
+      list: () => this.listChannelSchedules(),
+      cancel: (id, userId) => this.cancelChannelSchedule(id, userId),
+    },
+    createMemeboatMeme: (meme) =>
+      this.mcp.callTool(
+        { serverId: 'memeboat', name: 'create_meme', arguments: meme },
+        { timeout: 20_000 },
+      ),
   });
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -220,7 +229,11 @@ export class Conversation extends Think<Env> {
   }
 
   public override getTools() {
+    const memeboat = this.mcp.getAITools();
+    // memeboat_create_meme wraps this with our limits and attaches the image.
+    delete memeboat.tool_memeboat_create_meme;
     return {
+      ...memeboat,
       ...discordTools(async (call) => {
         const turn = await this.running();
         const recovering = this.activeTurn?.trigger.startsWith('recovery-');

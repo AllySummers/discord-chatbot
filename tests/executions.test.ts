@@ -40,12 +40,9 @@ const setup = () => {
     DISCORD_APPLICATION_ID: '100000000000000006',
     DISCORD_CHANNEL_IDS: turn.channelId,
   } as Env;
-  const schedules = {
-    create: vi.fn<() => Promise<unknown>>(),
-    list: vi.fn<() => Promise<unknown>>(),
-    cancel: vi.fn<() => Promise<boolean>>(),
-  };
-  return { db, executions: new Executions(storage, env, schedules) };
+  // These tests supply their own tool, so none uses the host callbacks.
+  const host = {} as ConstructorParameters<typeof Executions>[2];
+  return { db, executions: new Executions(storage, env, host) };
 };
 
 const send = (
