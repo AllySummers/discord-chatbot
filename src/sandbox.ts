@@ -62,9 +62,47 @@ export class Sandbox extends DurableObject<Env> {
     return { isNew };
   }
 
-  private async copy(command: string[], stdin?: ReadableStream<Uint8Array>) {
+  /** Streams a URL into a file, so the Worker never holds all of it. */
+  public async download(url: string, path: string, maxBytes: number) {
+    const response = await fetch(url, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(240_000),
+    });
+    if (!response.ok || !response.body) {
+      throw new Error('Download failed.');
+    }
+    let length = 0;
+    const limited = new TransformStream<Uint8Array, Uint8Array>({
+      transform: (chunk, controller) => {
+        length += chunk.byteLength;
+        if (length > maxBytes) {
+          controller.error(new Error('Download is over the size limit.'));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    });
+    const script = 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"';
+    try {
+      await this.copy(
+        ['bash', '-c', script, 'bash', path],
+        response.body.pipeThrough(limited),
+        '300',
+      );
+    } catch (error) {
+      await this.copy(['rm', '-f', '--', path]);
+      throw error;
+    }
+    return length;
+  }
+
+  private async copy(
+    command: string[],
+    stdin?: ReadableStream<Uint8Array>,
+    seconds = '60',
+  ) {
     const { exitCode, output } = await this.exec(
-      ['timeout', '60', ...command],
+      ['timeout', seconds, ...command],
       stdin,
     );
     if (exitCode !== 0) {
