@@ -17,6 +17,7 @@ import type { StoredModal } from './components';
 import { discordTools, fixedMessageCall, verifyChannel } from './discord-tools';
 import type { Env } from './env';
 import { Executions, turnMetadata, type DiscordTurn } from './executions';
+import { GITHUB_SERVER, GITHUB_URL, githubTools } from './github';
 import { generationOptions, loadModel, modelFor, saveModel } from './model';
 import {
   allowedChannel,
@@ -44,7 +45,8 @@ export class Conversation extends Think<Env> {
   public override sendReasoning = false;
   // Each message takes two steps (typing, then the send), on top of research.
   public override maxSteps = 40;
-  // getTools adds Memeboat's tools itself, to replace create_meme.
+  // getTools adds the MCP tools itself: it replaces Memeboat's create_meme and
+  // puts GitHub's many tools behind two of ours.
   public override includeMcpTools = false;
   public override waitForMcpConnections = { timeout: 5000 };
   public override workspace = createWorkspace(this.ctx, this.env);
@@ -93,6 +95,24 @@ export class Conversation extends Think<Env> {
       .catch((error: unknown) => {
         console.warn('memeboat: connection failed', error);
       });
+    void this.connectGitHub().catch((error: unknown) => {
+      console.warn('github: connection failed', error);
+    });
+  }
+
+  /**
+   * A saved connection keeps the token it was made with and is not retried once
+   * it fails, so replace it each time the conversation starts.
+   */
+  private async connectGitHub() {
+    await this.removeMcpServer(GITHUB_SERVER);
+    await this.addMcpServer(GITHUB_SERVER, GITHUB_URL, {
+      id: GITHUB_SERVER,
+      transport: {
+        type: 'streamable-http',
+        headers: { Authorization: `Bearer ${this.env.GITHUB_TOKEN}` },
+      },
+    });
   }
 
   public override getModel() {
@@ -213,11 +233,12 @@ export class Conversation extends Think<Env> {
   }
 
   public override getTools() {
-    const memeboat = this.mcp.getAITools();
+    const memeboat = this.mcp.getAITools({ serverId: 'memeboat' });
     // memeboat_create_meme wraps this with our limits and attaches the image.
     delete memeboat.tool_memeboat_create_meme;
     return {
       ...memeboat,
+      ...githubTools(this.mcp),
       ...discordTools(async (call) => {
         const turn = await this.running();
         const recovering = this.activeTurn?.trigger.startsWith('recovery-');

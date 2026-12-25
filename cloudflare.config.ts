@@ -27,6 +27,7 @@ export default defineConfig({
       LOADER: bindings.workerLoader(),
       DISCORD_BOT_TOKEN: bindings.secret(),
       GATEWAY_ADMIN_SECRET: bindings.secret(),
+      GITHUB_TOKEN: bindings.secret(),
       DISCORD_APPLICATION_ID: bindings.text(
         process.env.DISCORD_APPLICATION_ID ?? '',
       ),

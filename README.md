@@ -7,7 +7,7 @@ Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
                                            Conversation (Think, guild:channel/thread)
                                              |-- durable submissions, session, memory
                                              |-- AI SDK model + Computer workspace
-                                             |-- guarded Discord REST / MemeGen tools, Memeboat MCP
+                                             |-- guarded Discord REST / MemeGen tools, Memeboat and GitHub MCP
                                              `-- Agent Scheduler -> durable callbacks
 ```
 
@@ -16,7 +16,8 @@ Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
 1. Keep one bot token per Worker. Enable Message Content Intent, View Channel, Read Message History, Send Messages, Add Reactions, Attach Files and Send Messages in Threads as needed.
 2. `cp .env.example .env.config` and fill in application/bot ID, guild ID and `DISCORD_CHANNEL_IDS` (comma-separated IDs). Optionally set `DISCORD_OWNER_ID` for recognition, not extra permissions. All three channel lists default to empty. Allowlist only ordinary guild text channels with a suitable shared audience. A public thread needs **both its own ID and its text parent** on the allowlist. DMs, private threads, forums and channels with explicit view/history denials are unsupported.
 3. `DISCORD_AMBIENT_CHANNEL_IDS` opts specific allowed IDs into ambient inference. `DISCORD_SHARED_CHANNEL_IDS` is a separate optional subset: **all** listed channels/threads can read one another. Leave blank for current-channel-only reads. Set it only after verifying identical audiences and history permissions. This is an operator assertion, not requester-aware Discord permission calculation. Recheck after permission changes. Don't reuse storage across audiences: previously read content may remain in transcripts, files and summaries.
-4. Put only `DISCORD_BOT_TOKEN` and a different random `GATEWAY_ADMIN_SECRET` (at least 32 characters) in ignored `.dev.vars` for local use and `.env.deploy` for deployment. For Claude, store your Anthropic key in AI Gateway, not in these files (see [Model and limits](#model-and-limits)). Never put secrets in `.env.config` or the prompt.
+4. Create a GitHub account for the bot and a token for it (see [GitHub](#github)).
+5. Put only `DISCORD_BOT_TOKEN`, `GITHUB_TOKEN` and a different random `GATEWAY_ADMIN_SECRET` (at least 32 characters) in ignored `.dev.vars` for local use and `.env.deploy` for deployment. For Claude, store your Anthropic key in AI Gateway, not in these files (see [Model and limits](#model-and-limits)). Never put secrets in `.env.config` or the prompt.
 
 ```sh
 mise install
@@ -84,6 +85,16 @@ Regular posts allow user mentions only. No automatic reply pings, role or everyo
 - `codemode` runs JavaScript in a Dynamic Worker with read-only `/workspace`, no custom modules, host tools, parent bindings or network.
 
 For `codemode`, `globalOutbound: null` resolves to egress `none` and a loader setting of `globalOutbound: null` in the published backend. Limits include 1 second CPU, 3 seconds default/5 seconds maximum wall time, 64 capability calls and 16 KiB result/stdio limits. File tools can still write independently; no aggregate disk quota. Check account eligibility and sandbox behaviour before use.
+
+### GitHub
+
+The bot has its own GitHub account and may do anything that account's token allows. It uses every toolset of [GitHub's MCP server](https://github.com/github/github-mcp-server), with writes on and no approval step, in [insiders mode](https://github.com/github/github-mcp-server/blob/main/docs/insiders-features.md). Insiders features are experimental and can change without notice; to leave, remove `/insiders` from the URL in [`src/github.ts`](src/github.ts). The server has over 100 tools, so the model gets two instead: `github_list_tools` looks up tools and their schemas, and `github_call_tool` runs one. Results are cut off at 30,000 characters.
+
+1. Sign up for the account yourself, with its own email address and two-factor authentication. GitHub allows one free machine account per person, and you are responsible for what it does.
+2. On **that** account, create a token. A classic token with the `repo`, `workflow`, `delete_repo`, `gist`, `notifications`, `project`, `user` and `read:org` scopes lets it use nearly every tool and contribute to other people's public repositories. A fine-grained token limits it to repositories it owns.
+3. Save it as `GITHUB_TOKEN` in `.env.deploy` (and `.dev.vars` for local use). To replace it, change the value and deploy again.
+
+**The token is the only limit.** Anyone who can talk to the bot can direct it, and so can text it reads. GitHub calls don't count towards the custom call and write limits, have no repeat protection and aren't restricted to you. Don't use a token from your own account or add the bot to repositories you wouldn't let the channel change. The Agents SDK stores the token as plain text in each conversation's Durable Object. The shell and the model never receive it, so `git push` from the shell doesn't work.
 
 ## Compatibility notes
 
