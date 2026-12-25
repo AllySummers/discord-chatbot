@@ -24,7 +24,7 @@ class TimedShellBackend extends WorkerShellBackend {
 }
 
 /** The channel's files, with a shell and a JavaScript runner over them. */
-export const createWorkspace = (ctx: DurableObjectState, env: Env) =>
+const baseWorkspace = (ctx: DurableObjectState, env: Env) =>
   new Workspace({
     storage: ctx.storage,
     syncTelemetryEnabled: false,
@@ -55,3 +55,14 @@ export const createWorkspace = (ctx: DurableObjectState, env: Env) =>
       }),
     ],
   });
+
+/** A conversation's workspace, able to pass large files to its sandbox. */
+export const createWorkspace = (...args: Parameters<typeof baseWorkspace>) => {
+  const [ctx, env] = args;
+  const workspace = baseWorkspace(...args);
+  Object.assign(workspace.fs, {
+    saveToSandbox: (url: string, path: string, maxBytes: number) =>
+      env.SANDBOXES.getByName(ctx.id.name ?? '').download(url, path, maxBytes),
+  });
+  return workspace;
+};

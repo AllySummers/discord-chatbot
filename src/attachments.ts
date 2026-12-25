@@ -10,14 +10,17 @@ export const MAX_SANDBOX_FILE_BYTES = 500 * 1024 * 1024;
 const RETENTION_MS = 7 * 86_400_000;
 const DISCORD_EPOCH = 1_420_070_400_000;
 
-type Files = Pick<Workspace['fs'], 'mkdir' | 'writeFile' | 'readdir' | 'rm'>;
-
 /** Streams a URL into a sandbox file and returns the bytes written. */
 type SaveToSandbox = (
   url: string,
   path: string,
   maxBytes: number,
 ) => Promise<number>;
+
+type Files = Pick<Workspace['fs'], 'mkdir' | 'writeFile' | 'readdir' | 'rm'> & {
+  /** Set where the conversation has a sandbox to take large files. */
+  saveToSandbox?: SaveToSandbox;
+};
 
 class TooLargeError extends Error {
   public override name = 'TooLargeError';
@@ -86,12 +89,10 @@ const safeName = (name: string) =>
  * Copies Discord attachments into the workspace. The result is safe to show the
  * model: it has a path or an error for each file, and never its tokenised URL.
  */
-// oxlint-disable-next-line eslint/max-params -- the fallback is optional
 export const saveAttachments = async (
   files: Files,
   messageId: string,
   attachments: Attachment[],
-  toSandbox?: SaveToSandbox,
 ) => {
   const saved: Array<Omit<Attachment, 'url'> & { note?: string }> = [];
   for (const attachment of attachments) {
@@ -101,12 +102,12 @@ export const saveAttachments = async (
         throw new Error('Invalid attachment ID.');
       }
       const name = `${attachment.id}-${safeName(attachment.filename)}`;
-      if (toSandbox && attachment.size > MAX_FILE_BYTES) {
+      if (files.saveToSandbox && attachment.size > MAX_FILE_BYTES) {
         if (attachment.size > MAX_SANDBOX_FILE_BYTES) {
           throw new TooLargeError('500 MiB');
         }
         const path = `/root/attachments/${messageId}/${name}`;
-        const size = await toSandbox(
+        const size = await files.saveToSandbox(
           attachmentUrl(attachment).href,
           path,
           MAX_SANDBOX_FILE_BYTES,

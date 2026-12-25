@@ -19,15 +19,14 @@ const files = {
 
 describe('large Discord attachments', () => {
   it('streams them into the sandbox and hides the URL', async () => {
-    const toSandbox = vi.fn<NonNullable<Parameters<typeof saveAttachments>[3]>>(
+    const toSandbox = vi.fn<NonNullable<Files['saveToSandbox']>>(
       async () => attachment.size,
     );
 
     const [saved] = await saveAttachments(
-      files,
+      { ...files, saveToSandbox: toSandbox },
       message,
       [attachment],
-      toSandbox,
     );
 
     expect(saved?.path).toBe(
