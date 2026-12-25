@@ -43,6 +43,8 @@ export class Conversation extends Think<Env> {
   public override storeMessages = false;
   public override storeTools = false;
   public override sendReasoning = false;
+  // Each message takes two steps (typing, then the send), on top of research.
+  public override maxSteps = 40;
   // getTools adds Memeboat's tools itself, to replace create_meme.
   public override includeMcpTools = false;
   public override waitForMcpConnections = { timeout: 5000 };

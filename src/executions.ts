@@ -8,6 +8,8 @@ import { channelIds, readableChannels, snowflake } from './policy';
 
 // Buttons on older messages stop opening their modal after this.
 const MODAL_DEFINITION_MS = 30 * 86_400_000;
+const MAX_CALLS = 20;
+const MAX_WRITES = 6;
 const id = z.string().refine(snowflake);
 export const turnMetadata = z.object({
   eventId: z.string().min(1),
@@ -25,6 +27,8 @@ export type DiscordTurn = z.infer<typeof turnMetadata>;
 /** Only application side effects live here. Think owns the queue and transcript. */
 export class Executions {
   private writes = Promise.resolve();
+  // The turn that has shown typing and not sent anything since.
+  private typingFor?: string;
 
   constructor(
     private readonly storage: DurableObjectStorage,
@@ -93,20 +97,18 @@ export class Executions {
         return saved;
       }
     }
-    // Refuse before reserving the call, so it costs no call or write budget.
-    if (
-      definition.needsTyping &&
-      !sql
-        .exec(
-          "SELECT 1 FROM discord_calls WHERE event = ? AND name = 'discord_start_typing'",
-          eventId,
-        )
-        .toArray().length
-    ) {
-      return {
-        error:
-          'Nothing was sent. Call discord_start_typing, then make this call again.',
-      };
+    // Each send uses up one typing call. Refuse before reserving the call, so it
+    // costs no call or write budget.
+    if (definition.needsTyping) {
+      if (this.typingFor !== eventId) {
+        return {
+          error:
+            'Nothing was sent. Call discord_start_typing before each send, then make this call again.',
+        };
+      }
+      this.typingFor = undefined;
+    } else if (name === 'discord_start_typing') {
+      this.typingFor = eventId;
     }
     const budget = sql
       .exec<{ calls: number; writes: number }>(
@@ -115,7 +117,10 @@ export class Executions {
       )
       .one();
     // A retry reuses its reserved row, so it does not count against the budget again.
-    if (!previous && (budget.calls >= 10 || (write && budget.writes >= 3))) {
+    if (
+      !previous &&
+      (budget.calls >= MAX_CALLS || (write && budget.writes >= MAX_WRITES))
+    ) {
       throw new Error('Discord tool budget exhausted.');
     }
     if (write && recovering && budget.writes) {

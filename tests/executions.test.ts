@@ -108,42 +108,51 @@ describe('Discord execution receipts', () => {
     const run = vi
       .fn<DiscordCall['definition']['run']>()
       .mockResolvedValue({ ok: true });
-    for (const call of ['1', '2', '3']) {
+    for (const call of ['1', '2', '3', '4', '5', '6']) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- exercise the per-turn budget
       await executions.run(turn, send(call, run));
     }
-    await expect(executions.run(turn, send('4', run))).rejects.toThrow(
+    await expect(executions.run(turn, send('7', run))).rejects.toThrow(
       'budget exhausted',
     );
-    expect(run).toHaveBeenCalledTimes(3);
+    expect(run).toHaveBeenCalledTimes(6);
     db.close();
   });
 
-  it('refuses a send until typing has started, at no cost to the budget', async () => {
+  it('requires typing before each send, at no cost to the budget', async () => {
     const { db, executions } = setup();
     const run = vi
       .fn<DiscordCall['definition']['run']>()
       .mockResolvedValue({ message_id: 'sent' });
-    const message = (call: string): DiscordCall => ({
-      ...send(call, run),
-      definition: { write: true, needsTyping: true, run },
-    });
+    const message = (call: string) =>
+      executions.run(turn, {
+        ...send(call, run),
+        definition: { write: true, needsTyping: true, run },
+      });
+    const type = (call: string) =>
+      executions.run(turn, {
+        name: 'discord_start_typing',
+        input: {},
+        call,
+        definition: { run: async () => ({ started: true }) },
+      });
+    const refused = { error: expect.stringContaining('discord_start_typing') };
 
-    await expect(executions.run(turn, message('early'))).resolves.toEqual({
-      error: expect.stringContaining('discord_start_typing'),
-    });
-    expect(run).not.toHaveBeenCalled();
+    await expect(message('first')).resolves.toEqual(refused);
     expect(db.prepare('SELECT call FROM discord_calls').all()).toEqual([]);
 
-    await executions.run(turn, {
-      name: 'discord_start_typing',
-      input: {},
-      call: 'typing',
-      definition: { run: async () => ({ started: true }) },
-    });
-    await expect(executions.run(turn, message('after'))).resolves.toEqual({
-      message_id: 'sent',
-    });
+    await type('typing-1');
+    // Other writes, such as reactions, do not use up the typing call.
+    await executions.run(
+      turn,
+      send('reaction', async () => ({ ok: true })),
+    );
+    await expect(message('first')).resolves.toEqual({ message_id: 'sent' });
+    await expect(message('second')).resolves.toEqual(refused);
+    expect(run).toHaveBeenCalledOnce();
+
+    await type('typing-2');
+    await expect(message('second')).resolves.toEqual({ message_id: 'sent' });
     db.close();
   });
 

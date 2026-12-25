@@ -421,7 +421,7 @@ const postMeme = async (
 const tools = {
   discord_start_typing: tool({
     description:
-      'Show the typing indicator in this channel. You MUST call this before discord_send_message, meme_generate or memeboat_create_meme, which fail until you have. Call it on its own as soon as you decide to reply or make a meme, before writing the message or captions. Once per turn is enough.',
+      'Show the typing indicator in this channel. You MUST call this before every discord_send_message, meme_generate or memeboat_create_meme call; each one fails unless you have called this since the last. Call it on its own as soon as you decide to send something, before writing the message or captions.',
     schema: z.strictObject({}),
     execute: async (context) => {
       await triggerTypingIndicator({ channel: context.currentChannel });
@@ -482,7 +482,7 @@ const tools = {
   }),
   discord_send_message: tool({
     description:
-      'Send a message to the current channel. You MUST call discord_start_typing first. Supply reply_to to reply inline to a specific message in that channel.',
+      'Send a message to the current channel. You MUST call discord_start_typing first, every time. Supply reply_to to reply inline to a specific message in that channel.',
     schema: z.strictObject({
       content: content.optional(),
       reply_to: messageIdSchema.optional(),
@@ -555,7 +555,7 @@ const tools = {
   }),
   meme_generate: tool({
     description:
-      'Generate a meme from a MemeGen template and attach the image to the current channel. You MUST call discord_start_typing first. Search templates first and choose one whose example caption structure fits the joke. Use the template line count and put text lines in order. Optional style must be supported by that template.',
+      'Generate a meme from a MemeGen template and attach the image to the current channel. You MUST call discord_start_typing first, every time. Search templates first and choose one whose example caption structure fits the joke. Use the template line count and put text lines in order. Optional style must be supported by that template.',
     schema: z.strictObject({
       template_id: z.string().regex(/^[a-z0-9_-]{1,40}$/i),
       text: z.array(z.string().trim().min(1).max(200)).min(1).max(10),
@@ -604,7 +604,7 @@ const tools = {
   }),
   memeboat_create_meme: tool({
     description:
-      'Generate a meme from a Memeboat template and attach the image to the current channel. You MUST call discord_start_typing first. Find the template with tool_memeboat_search_meme_templates, use its suggested caption count and put captions in order. This also publishes a public web page showing the captions.',
+      'Generate a meme from a Memeboat template and attach the image to the current channel. You MUST call discord_start_typing first, every time. Find the template with tool_memeboat_search_meme_templates, use its suggested caption count and put captions in order. This also publishes a public web page showing the captions.',
     schema: z.strictObject({
       template: z
         .string()
