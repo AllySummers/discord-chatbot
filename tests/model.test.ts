@@ -20,18 +20,14 @@ const memoryKv = () => {
 };
 
 describe('model choice', () => {
-  it('uses the default until a choice is saved, and can return to it', () => {
+  it('uses the default until a listed model is saved, and can return to it', () => {
     const kv = memoryKv();
     expect(loadModel(kv)).toBe(DEFAULT_MODEL);
     saveModel(kv, 'claude-sonnet-5-6');
+    expect(() => saveModel(kv, 'claude-unlisted')).toThrow('Unknown model.');
     expect(loadModel(kv)).toBe('claude-sonnet-5-6');
     saveModel(kv);
     expect(loadModel(kv)).toBe(DEFAULT_MODEL);
-  });
-
-  it('rejects unlisted models and ignores a withdrawn saved one', () => {
-    const kv = memoryKv();
-    expect(() => saveModel(kv, 'claude-unlisted')).toThrow('Unknown model.');
     kv.put('conversation:model', 'claude-withdrawn');
     expect(loadModel(kv)).toBe(DEFAULT_MODEL);
   });

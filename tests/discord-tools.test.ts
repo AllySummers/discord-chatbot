@@ -1,7 +1,7 @@
 /* oxlint-disable vitest/no-conditional-in-test -- route mocked HTTP requests */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { discord } from '@discordkit/client';
-import { runDiscordTool } from '../src/discord-tools';
+import { discordTools } from '../src/discord-tools';
 import { configureDiscord } from '../src/discordkit-rest';
 
 const context = () => {
@@ -26,6 +26,13 @@ const context = () => {
   };
 };
 
+// Calls a tool as the model would, without the receipts `Executions` adds.
+const runTool = async (name: string, input: unknown, ctx = context()) =>
+  discordTools((call) => call.definition.run(ctx, call.input))[name]!.execute!(
+    input,
+    { toolCallId: 'test-call', messages: [], context: {} },
+  );
+
 const channelLookup = /\/channels\/\d+$/;
 const channel = (deny = '0') =>
   Response.json({
@@ -44,7 +51,7 @@ const posts = (fetchMock: ReturnType<typeof vi.fn<typeof fetch>>) =>
     )
     .map(([, init]) => init);
 
-describe('meme image uploads', () => {
+describe('Discord tools', () => {
   afterEach(() => {
     discord.clearSession();
     vi.unstubAllGlobals();
@@ -69,7 +76,7 @@ describe('meme image uploads', () => {
         return Response.json({ id: '100000000000000004' });
       });
     vi.stubGlobal('fetch', fetchMock);
-    await runDiscordTool(context(), 'meme_generate', {
+    await runTool('meme_generate', {
       template_id: 'test',
       text: ['hello'],
       extension: 'jpg',
@@ -88,12 +95,11 @@ describe('meme image uploads', () => {
       );
     vi.stubGlobal('fetch', fetchMock);
     const reply = { content: 'hello', reply_to: '100000000000000003' };
-    await runDiscordTool(context(), 'discord_send_message', reply);
-    await runDiscordTool(
-      { ...context(), scheduled: true },
-      'discord_send_message',
-      reply,
-    );
+    await runTool('discord_send_message', reply);
+    await runTool('discord_send_message', reply, {
+      ...context(),
+      scheduled: true,
+    });
     const [first, second] = posts(fetchMock).map((init) =>
       JSON.parse(init?.body as string),
     );
@@ -128,7 +134,7 @@ describe('meme image uploads', () => {
       );
     vi.stubGlobal('fetch', fetchMock);
     await expect(
-      runDiscordTool(context(), 'meme_generate', {
+      runTool('meme_generate', {
         template_id: 'test',
         text: ['hello'],
       }),
@@ -143,7 +149,7 @@ describe('meme image uploads', () => {
       .mockImplementation(async () => channel('1024'));
     vi.stubGlobal('fetch', fetchMock);
     await expect(
-      runDiscordTool(context(), 'discord_send_message', { content: 'hello' }),
+      runTool('discord_send_message', { content: 'hello' }),
     ).rejects.toThrow('Not an authorised');
     expect(posts(fetchMock)).toEqual([]);
   });

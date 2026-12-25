@@ -10,6 +10,7 @@ import { configureDiscord } from './discordkit-rest';
 import type { Env } from './env';
 import {
   allowedChannel,
+  type ChannelMessage,
   parseGatewayInteraction,
   parseGatewayMessage,
   parseModalSubmission,
@@ -29,6 +30,16 @@ const sessionSchema = z.object({
   sequence: z.number().int().nonnegative(),
   resumeUrl: z.url().refine((value) => new URL(value).protocol === 'wss:'),
 });
+
+const acknowledge = (interaction: string, token: string) =>
+  createInteractionResponse(
+    {
+      interaction,
+      token,
+      body: { type: InteractionCallbackType.DEFERRED_UPDATE_MESSAGE },
+    },
+    { anonymous: true },
+  );
 
 /** One socket per bot. The alarm restores the connection after object restart. */
 export class DiscordkitGateway extends DurableObject<Env> {
@@ -152,54 +163,23 @@ export class DiscordkitGateway extends DurableObject<Env> {
           this.ctx.waitUntil(this.sessionWrites);
         },
       });
-      connection.onDispatch((event) => {
-        const submission =
-          event.type === 'INTERACTION_CREATE'
-            ? parseModalSubmission(
-                { type: `GATEWAY_${event.type}`, data: event.data },
-                this.env,
-              )
-            : undefined;
-        if (
-          submission &&
-          allowedChannel(
-            this.env,
-            submission.message.guildId,
-            submission.message.channelId,
-          )
-        ) {
+      connection.onDispatch(({ type, data }) => {
+        // Each parser rejects the event types it does not handle.
+        const event = { type: `GATEWAY_${type}`, data };
+        const allowed = ({ guildId, channelId }: ChannelMessage) =>
+          allowedChannel(this.env, guildId, channelId);
+        const submission = parseModalSubmission(event, this.env);
+        if (submission && allowed(submission.message)) {
           this.ctx.waitUntil(this.handleModalSubmission(submission));
           return;
         }
-        const interaction =
-          event.type === 'INTERACTION_CREATE'
-            ? parseGatewayInteraction(
-                { type: `GATEWAY_${event.type}`, data: event.data },
-                this.env,
-              )
-            : undefined;
-        if (
-          interaction &&
-          allowedChannel(
-            this.env,
-            interaction.message.guildId,
-            interaction.message.channelId,
-          )
-        ) {
+        const interaction = parseGatewayInteraction(event, this.env);
+        if (interaction && allowed(interaction.message)) {
           this.ctx.waitUntil(this.handleInteraction(interaction));
           return;
         }
-        const message =
-          event.type === 'MESSAGE_CREATE'
-            ? parseGatewayMessage(
-                { type: `GATEWAY_${event.type}`, data: event.data },
-                this.env,
-              )
-            : undefined;
-        if (
-          message &&
-          allowedChannel(this.env, message.guildId, message.channelId)
-        ) {
+        const message = parseGatewayMessage(event, this.env);
+        if (message && allowed(message)) {
           this.ctx.waitUntil(this.deliver(message));
         }
       });
@@ -254,14 +234,7 @@ export class DiscordkitGateway extends DurableObject<Env> {
         );
         return;
       }
-      await createInteractionResponse(
-        {
-          interaction: interaction.message.id,
-          token: interaction.token,
-          body: { type: InteractionCallbackType.DEFERRED_UPDATE_MESSAGE },
-        },
-        { anonymous: true },
-      );
+      await acknowledge(interaction.message.id, interaction.token);
       await this.deliver(interaction.message);
     } catch {
       console.error('discord-gateway: interaction acknowledgement failed');
@@ -286,16 +259,7 @@ export class DiscordkitGateway extends DurableObject<Env> {
         component: source.action,
         source_message_id: source.sourceMessageId,
       };
-      await createInteractionResponse(
-        {
-          interaction: submission.message.id,
-          token: submission.token,
-          body: {
-            type: InteractionCallbackType.DEFERRED_UPDATE_MESSAGE,
-          },
-        },
-        { anonymous: true },
-      );
+      await acknowledge(submission.message.id, submission.token);
       await this.deliver(submission.message);
     } catch {
       console.error('discord-gateway: modal submission failed');

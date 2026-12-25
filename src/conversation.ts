@@ -183,8 +183,8 @@ export class Conversation extends Think<Env> {
     if (timeout <= 0) {
       throw new Error('Expired Discord turn.');
     }
-    const options = generationOptions(loadModel(this.ctx.storage.kv), 'reply');
-    return { ...options, maxRetries: 0, timeout };
+    const id = loadModel(this.ctx.storage.kv);
+    return { ...generationOptions(id, 'reply'), maxRetries: 0, timeout };
   }
 
   public override async beforeToolCall(ctx: ToolCallContext) {
@@ -253,14 +253,6 @@ export class Conversation extends Think<Env> {
 
   private async createSchedule(task: ScheduledTask, at: string) {
     this.checkScope(task.guildId, task.channelId);
-    const date = new Date(at);
-    if (
-      !Number.isFinite(date.getTime()) ||
-      date.getTime() <= Date.now() ||
-      date.getTime() > Date.now() + 366 * DAY
-    ) {
-      throw new Error('Schedule must be in the next 366 days.');
-    }
     const schedules = await this.listSchedules();
     if (
       schedules.filter((entry) => entry.callback === 'deliverScheduledTask')
@@ -268,7 +260,7 @@ export class Conversation extends Think<Env> {
     ) {
       throw new Error('This channel has too many scheduled tasks.');
     }
-    return this.schedule(date, 'deliverScheduledTask', task, {
+    return this.schedule(new Date(at), 'deliverScheduledTask', task, {
       idempotent: true,
       retry: { maxAttempts: 5 },
     });
@@ -304,22 +296,14 @@ export class Conversation extends Think<Env> {
 
   public async deliverScheduledTask(
     task: ScheduledTask,
-    entry: Schedule<ScheduledTask>,
-  ) {
-    await this.receiveScheduledTask(task, entry.id, entry.time);
-  }
-
-  public async receiveScheduledTask(
-    task: ScheduledTask,
-    scheduleId: string,
-    scheduledTime: number,
+    { id: scheduleId, time }: Schedule<ScheduledTask>,
   ) {
     this.checkScope(task.guildId, task.channelId);
     if (
       !snowflake(task.creatorId) ||
       !snowflake(task.sourceMessageId) ||
       !scheduleId ||
-      !Number.isFinite(scheduledTime) ||
+      !Number.isFinite(time) ||
       !task.content ||
       !['message', 'agent'].includes(task.mode)
     ) {
@@ -339,7 +323,7 @@ export class Conversation extends Think<Env> {
       explicit: true,
       scheduled: {
         scheduleId,
-        dueAt: new Date(scheduledTime * 1000).toISOString(),
+        dueAt: new Date(time * 1000).toISOString(),
         mode: task.mode,
       },
     };

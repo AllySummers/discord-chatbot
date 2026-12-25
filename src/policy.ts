@@ -7,8 +7,10 @@ export const channelIds = (value = '') =>
     .map((id) => id.trim())
     .filter(Boolean);
 
+export const snowflakePattern = /^\d{17,20}$/;
+
 export const snowflake = (value: unknown): value is string =>
-  typeof value === 'string' && /^\d{17,20}$/.test(value);
+  typeof value === 'string' && snowflakePattern.test(value);
 
 export const allowedChannel = (env: Env, guildId: string, channelId: string) =>
   snowflake(guildId) &&
@@ -202,28 +204,63 @@ export const parseGatewayMessage = (
   };
 };
 
-/** A component click is an explicit request tied to a bot-authored message. */
-const interactionMember = z.object({
-  nick: z.string().nullish(),
-  user: z.object({
-    id: z.string(),
-    username: z.string().optional(),
-    global_name: z.string().nullish(),
-    bot: z.boolean().optional(),
-    system: z.boolean().optional(),
+const interactionSchema = z.object({
+  id: z.string(),
+  token: z.string().min(1),
+  application_id: z.string(),
+  guild_id: z.string(),
+  channel_id: z.string(),
+  member: z.object({
+    nick: z.string().nullish(),
+    user: z.object({
+      id: z.string(),
+      username: z.string().optional(),
+      global_name: z.string().nullish(),
+      bot: z.boolean().optional(),
+      system: z.boolean().optional(),
+    }),
   }),
 });
 
-const interactionSchema = z.object({
+/**
+ * The checks and fields that clicks and modal submissions share. Both are
+ * explicit requests from a person.
+ */
+const interactionRequest = (
+  d: z.output<typeof interactionSchema>,
+  env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
+): ChannelMessage | undefined => {
+  const { user, nick } = d.member;
+  if (
+    d.guild_id !== env.DISCORD_GUILD_ID ||
+    d.application_id !== env.DISCORD_APPLICATION_ID ||
+    user.bot ||
+    user.system ||
+    user.id === env.DISCORD_APPLICATION_ID ||
+    ![d.id, d.guild_id, d.channel_id, user.id].every((id) => snowflake(id))
+  ) {
+    return;
+  }
+  return {
+    id: d.id,
+    guildId: d.guild_id,
+    channelId: d.channel_id,
+    author: {
+      id: user.id,
+      name: clipped(nick ?? user.global_name ?? user.username, 80),
+    },
+    text: '',
+    timestamp: new Date().toISOString(),
+    mentions: [],
+    reply: null,
+    explicit: true,
+  };
+};
+
+const clickSchema = z.object({
   type: z.literal('GATEWAY_INTERACTION_CREATE'),
-  data: z.object({
-    id: z.string(),
-    token: z.string().min(1),
-    application_id: z.string(),
+  data: interactionSchema.extend({
     type: z.literal(3),
-    guild_id: z.string(),
-    channel_id: z.string(),
-    member: interactionMember,
     message: z.object({
       id: z.string(),
       content: z.string().optional(),
@@ -244,52 +281,34 @@ const interactionSchema = z.object({
   }),
 });
 
+/** A component click is tied to a bot-authored message. */
 export const parseGatewayInteraction = (
   event: unknown,
   env: Pick<Env, 'DISCORD_GUILD_ID' | 'DISCORD_APPLICATION_ID'>,
 ): { message: ChannelMessage; token: string } | undefined => {
-  const parsed = interactionSchema.safeParse(event);
+  const parsed = clickSchema.safeParse(event);
   if (!parsed.success) {
     return;
   }
   const d = parsed.data.data;
+  const message = interactionRequest(d, env);
   if (
-    d.guild_id !== env.DISCORD_GUILD_ID ||
-    d.application_id !== env.DISCORD_APPLICATION_ID ||
+    !message ||
     d.message.author.id !== env.DISCORD_APPLICATION_ID ||
-    d.member.user.bot ||
-    d.member.user.system ||
-    d.member.user.id === env.DISCORD_APPLICATION_ID ||
-    ![d.id, d.guild_id, d.channel_id, d.message.id, d.member.user.id].every(
-      (id) => snowflake(id),
-    )
+    !snowflake(d.message.id)
   ) {
     return;
   }
   return {
     token: d.token,
     message: {
-      id: d.id,
-      guildId: d.guild_id,
-      channelId: d.channel_id,
-      author: {
-        id: d.member.user.id,
-        name: clipped(
-          d.member.nick ?? d.member.user.global_name ?? d.member.user.username,
-          80,
-        ),
-      },
-      text: '',
+      ...message,
       interaction: {
         component: d.data.custom_id.slice(4),
         values: d.data.values ?? [],
         source_message_id: d.message.id,
         source_message: clipped(d.message.content, 1000),
       },
-      timestamp: new Date().toISOString(),
-      mentions: [],
-      reply: null,
-      explicit: true,
       interactionMessageId: d.message.id,
     },
   };
@@ -297,14 +316,8 @@ export const parseGatewayInteraction = (
 
 const modalSubmissionSchema = z.object({
   type: z.literal('GATEWAY_INTERACTION_CREATE'),
-  data: z.object({
-    id: z.string(),
-    token: z.string().min(1),
-    application_id: z.string(),
+  data: interactionSchema.extend({
     type: z.literal(5),
-    guild_id: z.string(),
-    channel_id: z.string(),
-    member: interactionMember,
     data: z.object({
       custom_id: z.string().regex(/^bot:s:[0-9a-f-]{36}$/),
       components: z.array(z.unknown()).max(10),
@@ -332,50 +345,22 @@ export const parseModalSubmission = (
 ):
   | { message: ChannelMessage; token: string; submission: string }
   | undefined => {
-  const result = modalSubmissionSchema.safeParse(event);
-  if (!result.success) {
+  const parsed = modalSubmissionSchema.safeParse(event);
+  if (!parsed.success) {
     return;
   }
-  const d = result.data.data;
-  if (
-    d.guild_id !== env.DISCORD_GUILD_ID ||
-    d.application_id !== env.DISCORD_APPLICATION_ID ||
-    d.member.user.bot ||
-    d.member.user.system ||
-    d.member.user.id === env.DISCORD_APPLICATION_ID ||
-    ![d.id, d.guild_id, d.channel_id, d.member.user.id].every((id) =>
-      snowflake(id),
-    )
-  ) {
-    return;
-  }
-  const input = {
+  const d = parsed.data.data;
+  const message = interactionRequest(d, env);
+  const interaction = {
     modal_submission: d.data.components,
     unavailable_attachments: d.data.resolved?.attachments,
   };
-  if (JSON.stringify(input).length > 16_000) {
+  if (!message || JSON.stringify(interaction).length > 16_000) {
     return;
   }
   return {
     token: d.token,
     submission: d.data.custom_id.slice(6),
-    message: {
-      id: d.id,
-      guildId: d.guild_id,
-      channelId: d.channel_id,
-      author: {
-        id: d.member.user.id,
-        name: clipped(
-          d.member.nick ?? d.member.user.global_name ?? d.member.user.username,
-          80,
-        ),
-      },
-      text: '',
-      interaction: input,
-      timestamp: new Date().toISOString(),
-      mentions: [],
-      reply: null,
-      explicit: true,
-    },
+    message: { ...message, interaction },
   };
 };

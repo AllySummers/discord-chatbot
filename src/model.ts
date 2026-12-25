@@ -1,7 +1,6 @@
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import type { SharedV4ProviderOptions } from '@ai-sdk/provider';
 import { createAI } from 'agents/models/ai-sdk';
 import type { LanguageModel } from 'ai';
 import type { Env } from './env';
@@ -32,10 +31,6 @@ const STORAGE_KEY = 'conversation:model';
 const isModelId = (id: unknown): id is ModelId =>
   (MODELS as ReadonlyArray<unknown>).includes(id);
 
-const isClaude = (id: ModelId) => id.startsWith('claude-');
-
-const isOpenAI = (id: ModelId) => id.startsWith('openai/');
-
 /** The saved choice, or the default if there is none or it was withdrawn. */
 export const loadModel = (kv: SyncKvStorage): ModelId => {
   const saved = kv.get(STORAGE_KEY);
@@ -54,35 +49,24 @@ export const saveModel = (kv: SyncKvStorage, id?: string) => {
   kv.put(STORAGE_KEY, id);
 };
 
-const providerOptions = (
-  id: ModelId,
-  purpose: 'reply' | 'summary',
-): SharedV4ProviderOptions => {
-  if (isClaude(id)) {
-    return {
-      anthropic: {
-        effort: purpose === 'reply' ? 'medium' : 'low',
-        // A summary is a one-off prompt, so caching it would only add cost.
-        ...(purpose === 'reply' && { cacheControl: { type: 'ephemeral' } }),
-        // Haiku has no server-side fallback for refused requests.
-        ...(id !== 'claude-haiku-5-5' && { fallbacks: 'default' }),
-      },
-    };
-  }
-  if (isOpenAI(id)) {
-    // Every request carries its own history, so OpenAI need not keep a copy.
-    return { openai: { store: false } };
-  }
-  return {};
-};
-
+/** Each provider reads only its own entry in `providerOptions`. */
 export const generationOptions = (
   id: ModelId,
   purpose: 'reply' | 'summary',
 ) => ({
   // Thinking counts against this limit as well as the visible answer.
   maxOutputTokens: 8192,
-  providerOptions: providerOptions(id, purpose),
+  providerOptions: {
+    anthropic: {
+      effort: purpose === 'reply' ? 'medium' : 'low',
+      // A summary is a one-off prompt, so caching it would only add cost.
+      ...(purpose === 'reply' && { cacheControl: { type: 'ephemeral' } }),
+      // Haiku has no server-side fallback for refused requests.
+      ...(id !== 'claude-haiku-5-5' && { fallbacks: 'default' }),
+    },
+    // Every request carries its own history, so OpenAI need not keep a copy.
+    openai: { store: false },
+  },
 });
 
 export const modelConfigured = (env: Env): boolean =>
@@ -103,16 +87,17 @@ export const modelFor = (env: Env, id: ModelId): LanguageModel => {
     binding: env.AI,
     gateway: { collectLog: false, skipCache: true },
   });
-  if (isClaude(id)) {
-    // AI Gateway adds the Anthropic key stored in Cloudflare. This placeholder
-    // is removed before the request leaves the Worker.
-    return ai(createAnthropic({ apiKey: 'cloudflare' })(id));
+  // AI Gateway supplies the real credential: your stored key, or Cloudflare
+  // credits. This placeholder is removed before the request leaves the Worker.
+  const apiKey = 'cloudflare';
+  if (id.startsWith('claude-')) {
+    return ai(createAnthropic({ apiKey })(id));
   }
-  if (isOpenAI(id)) {
+  if (id.startsWith('openai/')) {
     // Tool calls on the newest OpenAI models need the Responses API, which
     // Cloudflare's by-name route does not use.
-    const openai = createOpenAI({ apiKey: 'cloudflare' });
-    return ai(openai.responses(id.slice('openai/'.length)));
+    const name = id.slice('openai/'.length);
+    return ai(createOpenAI({ apiKey }).responses(name));
   }
   // By name, the Agents SDK carries Gemini's thought signatures between steps.
   return ai.languageModel(id);

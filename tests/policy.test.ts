@@ -11,23 +11,27 @@ const bot = '100000000000000002';
 const channel = '100000000000000004';
 const user = '100000000000000005';
 const env = { DISCORD_GUILD_ID: guild, DISCORD_APPLICATION_ID: bot };
+const human = {
+  id: '100000000000000003',
+  guild_id: guild,
+  channel_id: channel,
+  type: 0,
+  content: 'hello',
+  author: { id: user },
+};
+const parseMessage = (data: unknown) =>
+  parseGatewayMessage({ type: 'GATEWAY_MESSAGE_CREATE', data }, env);
 
 describe('Discord ingress policy', () => {
   it('accepts human messages and rejects bots, webhooks and foreign guilds', () => {
-    const data = {
-      id: '100000000000000003',
-      guild_id: guild,
-      channel_id: channel,
-      type: 0,
-      content: 'hello',
-      author: { id: user },
-    };
-    const parse = (value: unknown) =>
-      parseGatewayMessage({ type: 'GATEWAY_MESSAGE_CREATE', data: value }, env);
-    expect(parse(data)).toBeDefined();
-    expect(parse({ ...data, guild_id: '100000000000000006' })).toBeUndefined();
-    expect(parse({ ...data, author: { id: user, bot: true } })).toBeUndefined();
-    expect(parse({ ...data, webhook_id: '1' })).toBeUndefined();
+    expect(parseMessage(human)).toBeDefined();
+    for (const change of [
+      { guild_id: '100000000000000006' },
+      { author: { id: user, bot: true } },
+      { webhook_id: '1' },
+    ]) {
+      expect(parseMessage({ ...human, ...change })).toBeUndefined();
+    }
   });
 
   it('keeps component and modal inputs structured', () => {
@@ -80,6 +84,52 @@ describe('Discord ingress policy', () => {
     ]);
   });
 
+  it('rejects clicks and modal submissions from the wrong place or user', () => {
+    const common = {
+      id: '100000000000000003',
+      token: 'token',
+      application_id: bot,
+      guild_id: guild,
+      channel_id: channel,
+      member: { user: { id: user } },
+    };
+    const click = {
+      ...common,
+      type: 3,
+      message: { id: '100000000000000006', author: { id: bot } },
+      data: { custom_id: 'bot:vote', component_type: 2 },
+    };
+    const modal = {
+      ...common,
+      type: 5,
+      data: {
+        custom_id: 'bot:s:00000000-0000-0000-0000-000000000000',
+        components: [],
+      },
+    };
+    const parsers = [
+      [parseGatewayInteraction, click],
+      [parseModalSubmission, modal],
+    ] as const;
+    const wrong = [
+      { guild_id: '100000000000000009' },
+      { application_id: '100000000000000009' },
+      { channel_id: 'general' },
+      { member: { user: { id: user, bot: true } } },
+      { member: { user: { id: user, system: true } } },
+      { member: { user: { id: bot } } },
+    ];
+    for (const [parse, data] of parsers) {
+      const type = 'GATEWAY_INTERACTION_CREATE';
+      expect(parse({ type, data }, env)).toBeDefined();
+      for (const change of wrong) {
+        expect(
+          parse({ type, data: { ...data, ...change } }, env),
+        ).toBeUndefined();
+      }
+    }
+  });
+
   it('accepts memory commands only after a leading mention or in a reply to the bot', () => {
     const message = (text: string, replyAuthor: string | null = null) => ({
       id: '100000000000000003',
@@ -116,21 +166,11 @@ describe('Discord ingress policy', () => {
       content_type: 'image/png',
       url: 'https://cdn.discordapp.com/attachments/1/2/photo.png',
     };
-    const parsed = parseGatewayMessage(
-      {
-        type: 'GATEWAY_MESSAGE_CREATE',
-        data: {
-          id: '100000000000000003',
-          guild_id: guild,
-          channel_id: '100000000000000004',
-          type: 0,
-          author: { id: '100000000000000005' },
-          content: '',
-          attachments: [attachment],
-        },
-      },
-      { DISCORD_GUILD_ID: guild, DISCORD_APPLICATION_ID: bot },
-    );
+    const parsed = parseMessage({
+      ...human,
+      content: '',
+      attachments: [attachment],
+    });
     expect(parsed?.attachments).toEqual([
       {
         id: attachment.id,

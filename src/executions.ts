@@ -71,6 +71,7 @@ export class Executions {
     const { eventId, guildId, channelId } = turn;
     const { sql } = this.storage;
     const write = definition.write === true;
+    const callId = `${eventId}:${call}`;
     if (!call || call.length > 512) {
       throw new Error('Invalid tool call ID.');
     }
@@ -151,12 +152,12 @@ export class Executions {
           userId: turn.requesterId,
           triggeringMessage: turn.triggeringMessage,
           scheduled: turn.scheduled,
-          callId: `${eventId}:${call}`,
+          callId,
           saveModal: async (key, modal) => {
             sql.exec(
               'INSERT INTO modals VALUES (?, ?, ?, ?)',
               `m:${key}`,
-              `${eventId}:${call}`,
+              callId,
               JSON.stringify(modal),
               Date.now() + MODAL_DEFINITION_MS,
             );
@@ -175,7 +176,7 @@ export class Executions {
         // Discord answered 4xx, so nothing was written and the same call may run again.
         const rejected = error instanceof DiscordAPIError && error.status < 500;
         if (rejected || error instanceof DiscordToolError) {
-          sql.exec('DELETE FROM modals WHERE call = ?', `${eventId}:${call}`);
+          sql.exec('DELETE FROM modals WHERE call = ?', callId);
         }
         result = {
           error:

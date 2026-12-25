@@ -26,9 +26,9 @@ import {
   type StoredModal,
 } from './components';
 import { DiscordToolError } from './discordkit-rest';
+import { snowflakePattern } from './policy';
 import type { ScheduledTask } from './scheduling';
 
-const snowflake = /^\d{17,20}$/;
 const discordLink =
   /^https:\/\/discord\.com\/channels\/(\d{17,20})\/(\d{17,20})(?:\/(\d{17,20}))?$/;
 const channelMention = /^<#(\d{17,20})>$/;
@@ -36,7 +36,9 @@ const channel = z
   .string()
   .refine(
     (id) =>
-      snowflake.test(id) || channelMention.test(id) || discordLink.test(id),
+      snowflakePattern.test(id) ||
+      channelMention.test(id) ||
+      discordLink.test(id),
     {
       error: 'Provide a valid channel ID, mention, or Discord link.',
     },
@@ -86,7 +88,7 @@ export interface ToolContext {
   scheduled: boolean;
 }
 
-const messageIdSchema = z.string().regex(snowflake);
+const messageIdSchema = z.string().regex(snowflakePattern);
 const content = z.string().trim().min(1).max(1800);
 const reactionSchema = z.strictObject({
   emoji,
@@ -294,6 +296,65 @@ const checkOwnedMessage = async (context: ToolContext, message: string) => {
   return request;
 };
 
+// Builds the fields shared by new and edited messages.
+const messageLayout = async (
+  context: ToolContext,
+  args: {
+    content?: string;
+    components?: z.output<typeof componentsSchema>;
+    components_v2?: boolean;
+    modals?: z.output<typeof modalsSchema>;
+  },
+) => {
+  const components = await buildComponents(
+    args.components,
+    args.modals,
+    context.saveModal,
+  );
+  if (args.components_v2 && args.content) {
+    throw new DiscordToolError(
+      'V2 messages use text display components instead of content.',
+    );
+  }
+  return {
+    ...(components && { components }),
+    // Discord's IS_COMPONENTS_V2 message flag.
+    ...(args.components_v2 && { flags: 32_768 }),
+  };
+};
+
+const changeReaction =
+  (change: typeof createReaction | typeof deleteOwnReaction) =>
+  async (context: ToolContext, args: z.output<typeof reactionSchema>) => {
+    const target = args.target_message ?? context.triggeringMessage;
+    await verifyCurrent(context);
+    context.ensureActive();
+    await change({
+      channel: context.currentChannel,
+      message: target,
+      emoji: encodeURIComponent(args.emoji),
+    });
+    return { emoji: args.emoji, message_id: target };
+  };
+
+const getMemeTemplates = async (path: string, failure: string) => {
+  const response = await fetch(`https://api.memegen.link/templates${path}`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) {
+    throw new DiscordToolError(`${failure} (${response.status}).`);
+  }
+  return response.json();
+};
+
+const imageExtensions: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+};
+
 const tools = {
   discord_start_typing: tool({
     description:
@@ -368,26 +429,13 @@ const tools = {
     }),
     write: true,
     execute: async (context, args) => {
-      const built = await buildComponents(
-        args.components,
-        args.modals,
-        context.saveModal,
-      );
-      if (!args.content && !built?.length) {
+      const layout = await messageLayout(context, args);
+      if (!args.content && !layout.components?.length) {
         throw new DiscordToolError('Provide content or components.');
-      }
-      if (args.components_v2 && args.content) {
-        throw new DiscordToolError(
-          'V2 messages use text display components instead of content.',
-        );
       }
       const sent = await sendMessage(
         context,
-        {
-          ...(args.content && { content: args.content }),
-          ...(built && { components: built }),
-          ...(args.components_v2 && { flags: 32_768 }),
-        },
+        { ...(args.content && { content: args.content }), ...layout },
         args.reply_to,
       );
       return { message_id: sent.id };
@@ -400,16 +448,10 @@ const tools = {
       query: z.string().trim().min(1).max(100),
     }),
     execute: async (_context, args) => {
-      const response = await fetch(
-        `https://api.memegen.link/templates?filter=${encodeURIComponent(args.query)}`,
-        { redirect: 'error', signal: AbortSignal.timeout(5000) },
+      const templates: unknown = await getMemeTemplates(
+        `?filter=${encodeURIComponent(args.query)}`,
+        'Meme template search failed',
       );
-      if (!response.ok) {
-        throw new DiscordToolError(
-          `Meme template search failed (${response.status}).`,
-        );
-      }
-      const templates: unknown = await response.json();
       if (!Array.isArray(templates)) {
         throw new DiscordToolError(
           'Meme API returned an invalid template list.',
@@ -441,18 +483,11 @@ const tools = {
     schema: z.strictObject({
       template_id: z.string().regex(/^[a-z0-9_-]{1,40}$/i),
     }),
-    execute: async (_context, args) => {
-      const response = await fetch(
-        `https://api.memegen.link/templates/${encodeURIComponent(args.template_id)}`,
-        { redirect: 'error', signal: AbortSignal.timeout(5000) },
-      );
-      if (!response.ok) {
-        throw new DiscordToolError(
-          `Meme template lookup failed (${response.status}).`,
-        );
-      }
-      return response.json();
-    },
+    execute: async (_context, args) =>
+      getMemeTemplates(
+        `/${encodeURIComponent(args.template_id)}`,
+        'Meme template lookup failed',
+      ),
   }),
   meme_generate: tool({
     description:
@@ -550,7 +585,7 @@ const tools = {
           ...(args.caption && { content: args.caption }),
           files: [
             {
-              filename: `meme.${({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp' } as Record<string, string>)[imageType] ?? 'bin'}`,
+              filename: `meme.${imageExtensions[imageType] ?? 'bin'}`,
               content: image,
               contentType: imageType,
             },
@@ -574,24 +609,14 @@ const tools = {
     write: true,
     execute: async (context, args) => {
       const request = await checkOwnedMessage(context, args.owned_message);
-      const built = await buildComponents(
-        args.components,
-        args.modals,
-        context.saveModal,
-      );
-      if (args.components_v2 && args.content) {
-        throw new DiscordToolError(
-          'V2 messages use text display components instead of content.',
-        );
-      }
+      const layout = await messageLayout(context, args);
       context.ensureActive();
       await editMessage({
         ...request,
         body: {
           ...(args.content !== undefined && { content: args.content }),
           allowedMentions: mentionsDisabled,
-          ...(built && { components: built }),
-          ...(args.components_v2 && { flags: 32_768 }),
+          ...layout,
         },
       });
       return { message_id: args.owned_message };
@@ -617,7 +642,8 @@ const tools = {
       message: z
         .string()
         .refine(
-          (id) => snowflake.test(id) || Boolean(discordLink.exec(id)?.at(3)),
+          (id) =>
+            snowflakePattern.test(id) || Boolean(discordLink.exec(id)?.at(3)),
           { error: 'Provide a valid message ID or Discord message link.' },
         )
         .describe('Message ID or Discord message link.'),
@@ -822,39 +848,16 @@ const tools = {
       'Add the bot’s reaction to the triggering message or a specified message in the current channel.',
     schema: reactionSchema,
     write: true,
-    execute: async (context, args) => {
-      const target = args.target_message ?? context.triggeringMessage;
-      await verifyCurrent(context);
-      context.ensureActive();
-      await createReaction({
-        channel: context.currentChannel,
-        message: target,
-        emoji: encodeURIComponent(args.emoji),
-      });
-      return { emoji: args.emoji, message_id: target };
-    },
+    execute: changeReaction(createReaction),
   }),
   discord_remove_reaction: tool({
     description:
       'Remove the bot’s own reaction from a message in the current channel.',
     schema: reactionSchema,
     write: true,
-    execute: async (context, args) => {
-      const target = args.target_message ?? context.triggeringMessage;
-      await verifyCurrent(context);
-      context.ensureActive();
-      await deleteOwnReaction({
-        channel: context.currentChannel,
-        message: target,
-        emoji: encodeURIComponent(args.emoji),
-      });
-      return { emoji: args.emoji, message_id: target };
-    },
+    execute: changeReaction(deleteOwnReaction),
   }),
 };
-
-const findTool = (name: string) =>
-  Object.hasOwn(tools, name) ? tools[name as keyof typeof tools] : undefined;
 
 export interface DiscordCall {
   name: string;
@@ -880,7 +883,7 @@ export const discordTools = (
   Object.fromEntries(
     Object.entries(tools).map(([name, definition]) => {
       const { description, schema } = definition;
-      // Advertise the input, not transformed emoji/defaults. runDiscordTool parses once.
+      // Advertise the input, not transformed emoji/defaults. `run` parses once.
       const input = z.toJSONSchema(schema, { io: 'input', target: 'draft-07' });
       delete input.$schema;
       return [
@@ -901,22 +904,3 @@ export const discordTools = (
       ];
     }),
   );
-
-export const runDiscordTool = async (
-  context: ToolContext,
-  name: string,
-  input: unknown,
-): Promise<unknown> => {
-  if (
-    !snowflake.test(context.guildId) ||
-    !snowflake.test(context.currentChannel) ||
-    !snowflake.test(context.triggeringMessage)
-  ) {
-    throw new DiscordToolError('Missing Discord conversation context.');
-  }
-  const definition = findTool(name);
-  if (!definition) {
-    throw new DiscordToolError('Unknown Discord tool.');
-  }
-  return definition.run(context, input);
-};

@@ -48,6 +48,23 @@ const setup = () => {
   return { db, executions: new Executions(storage, env, schedules) };
 };
 
+const send = (
+  call: string,
+  run: DiscordCall['definition']['run'],
+): DiscordCall => ({
+  name: 'send',
+  input: {},
+  call,
+  definition: { write: true, run },
+});
+
+const failure = (status: number) =>
+  new DiscordAPIError(
+    new URL('https://discord.com/api/v10/channels/1/messages'),
+    new Response(null, { status }),
+    undefined,
+  );
+
 describe('Discord execution receipts', () => {
   afterEach(() => discord.clearSession());
 
@@ -56,12 +73,7 @@ describe('Discord execution receipts', () => {
     const run = vi
       .fn<DiscordCall['definition']['run']>()
       .mockResolvedValue({ message_id: 'sent' });
-    const call: DiscordCall = {
-      name: 'send',
-      input: {},
-      call: 'call-1',
-      definition: { write: true, run },
-    };
+    const call = send('call-1', run);
     await expect(executions.run(turn, call)).resolves.toEqual({
       message_id: 'sent',
     });
@@ -85,25 +97,11 @@ describe('Discord execution receipts', () => {
       Date.now(),
     );
     await expect(
-      executions.run(turn, {
-        name: 'send',
-        input: {},
-        call: 'interrupted',
-        definition: { write: true, run },
-      }),
+      executions.run(turn, send('interrupted', run)),
     ).rejects.toThrow('unknown outcome');
-    await expect(
-      executions.run(
-        turn,
-        {
-          name: 'send',
-          input: {},
-          call: 'new',
-          definition: { write: true, run },
-        },
-        true,
-      ),
-    ).rejects.toThrow('No new writes');
+    await expect(executions.run(turn, send('new', run), true)).rejects.toThrow(
+      'No new writes',
+    );
     expect(run).not.toHaveBeenCalled();
     db.close();
   });
@@ -115,53 +113,33 @@ describe('Discord execution receipts', () => {
       .mockResolvedValue({ ok: true });
     for (const call of ['1', '2', '3']) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- exercise the per-turn budget
-      await executions.run(turn, {
-        name: 'send',
-        input: {},
-        call,
-        definition: { write: true, run },
-      });
+      await executions.run(turn, send(call, run));
     }
-    await expect(
-      executions.run(turn, {
-        name: 'send',
-        input: {},
-        call: '4',
-        definition: { write: true, run },
-      }),
-    ).rejects.toThrow('budget exhausted');
+    await expect(executions.run(turn, send('4', run))).rejects.toThrow(
+      'budget exhausted',
+    );
     expect(run).toHaveBeenCalledTimes(3);
     db.close();
   });
 
   it('retries a confirmed rejection but never an uncertain failure', async () => {
     const { db, executions } = setup();
-    const failure = (status: number) =>
-      new DiscordAPIError(
-        new URL('https://discord.com/api/v10/channels/1/messages'),
-        new Response(null, { status }),
-        undefined,
-      );
     const run = vi
       .fn<DiscordCall['definition']['run']>()
       .mockRejectedValueOnce(failure(429))
       .mockResolvedValueOnce({ message_id: 'sent' })
       .mockRejectedValueOnce(failure(502));
-    const call = (id: string): DiscordCall => ({
-      name: 'send',
-      input: {},
-      call: id,
-      definition: { write: true, run },
-    });
-    await expect(executions.run(turn, call('fixed'))).resolves.toMatchObject({
+    await expect(
+      executions.run(turn, send('fixed', run)),
+    ).resolves.toMatchObject({
       retryable: true,
     });
-    await expect(executions.run(turn, call('fixed'))).resolves.toEqual({
+    await expect(executions.run(turn, send('fixed', run))).resolves.toEqual({
       message_id: 'sent',
     });
-    const uncertain = await executions.run(turn, call('other'));
+    const uncertain = await executions.run(turn, send('other', run));
     expect(uncertain).not.toHaveProperty('retryable');
-    await expect(executions.run(turn, call('other'))).resolves.toEqual(
+    await expect(executions.run(turn, send('other', run))).resolves.toEqual(
       uncertain,
     );
     expect(run).toHaveBeenCalledTimes(3);
@@ -174,20 +152,11 @@ describe('Discord execution receipts', () => {
       (status: number): DiscordCall['definition']['run'] =>
       async (context) => {
         await context.saveModal(String(status), { title: 't' } as never);
-        throw new DiscordAPIError(
-          new URL('https://discord.com/api/v10/channels/1/messages'),
-          new Response(null, { status }),
-          undefined,
-        );
+        throw failure(status);
       };
     for (const status of [429, 502]) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- sequential writes
-      await executions.run(turn, {
-        name: 'send',
-        input: {},
-        call: String(status),
-        definition: { write: true, run: failing(status) },
-      });
+      await executions.run(turn, send(String(status), failing(status)));
     }
     expect(db.prepare('SELECT id FROM modals').all()).toEqual([
       { id: 'm:502' },
