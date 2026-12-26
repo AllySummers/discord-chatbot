@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { MODEL_CHOICES } from './commands';
+import { MODE_CHOICES, MODEL_CHOICES } from './commands';
 import type { Env } from './env';
 
 export const snowflakePattern = /^\d{17,20}$/;
@@ -7,17 +7,9 @@ export const snowflakePattern = /^\d{17,20}$/;
 export const snowflake = (value: unknown): value is string =>
   typeof value === 'string' && snowflakePattern.test(value);
 
-/** The servers the bot works in, from a comma-separated list. */
+/** The servers the bot is on in from the start, from a comma-separated list. */
 export const guildIds = (env: Pick<Env, 'DISCORD_GUILD_IDS'>) =>
   env.DISCORD_GUILD_IDS.split(',').map((id) => id.trim());
-
-/** Discord's own permissions decide which channels in a server the bot gets. */
-export const inServer = (
-  env: Pick<Env, 'DISCORD_GUILD_IDS'>,
-  guildId: string,
-  channelId: string,
-) =>
-  snowflake(guildId) && guildIds(env).includes(guildId) && snowflake(channelId);
 
 const gatewayAttachment = z.object({
   id: z.string(),
@@ -137,7 +129,7 @@ export const memoryCommand = (message: ChannelMessage, bot: string) => {
 
 export const parseGatewayMessage = (
   event: unknown,
-  env: Pick<Env, 'DISCORD_GUILD_IDS' | 'DISCORD_APPLICATION_ID'>,
+  env: Pick<Env, 'DISCORD_APPLICATION_ID'>,
 ): ChannelMessage | undefined => {
   const parsed = gatewayEnvelope.safeParse(event);
   if (!parsed.success) {
@@ -146,7 +138,8 @@ export const parseGatewayMessage = (
   const { data } = parsed.data;
   const bot = env.DISCORD_APPLICATION_ID;
   if (
-    !inServer(env, data.guild_id, data.channel_id) ||
+    !snowflake(data.guild_id) ||
+    !snowflake(data.channel_id) ||
     data.author.bot === true ||
     (data.webhook_id !== undefined && data.webhook_id !== null) ||
     !snowflake(bot) ||
@@ -235,11 +228,12 @@ const interactionSchema = z.object({
  */
 const interactionRequest = (
   d: z.output<typeof interactionSchema>,
-  env: Pick<Env, 'DISCORD_GUILD_IDS' | 'DISCORD_APPLICATION_ID'>,
+  env: Pick<Env, 'DISCORD_APPLICATION_ID'>,
 ): ChannelMessage | undefined => {
   const { user, nick } = d.member;
   if (
-    !inServer(env, d.guild_id, d.channel_id) ||
+    !snowflake(d.guild_id) ||
+    !snowflake(d.channel_id) ||
     d.application_id !== env.DISCORD_APPLICATION_ID ||
     user.bot ||
     user.system ||
@@ -292,7 +286,7 @@ const clickSchema = z.object({
 /** A component click is tied to a bot-authored message. */
 export const parseGatewayInteraction = (
   event: unknown,
-  env: Pick<Env, 'DISCORD_GUILD_IDS' | 'DISCORD_APPLICATION_ID'>,
+  env: Pick<Env, 'DISCORD_APPLICATION_ID'>,
 ): { message: ChannelMessage; token: string } | undefined => {
   const parsed = clickSchema.safeParse(event);
   if (!parsed.success) {
@@ -336,7 +330,7 @@ const modelCommandSchema = z.object({
 /** `/model` has a `choice`. `/models` doesn't, as it only shows them. */
 export const parseModelCommand = (
   event: unknown,
-  env: Pick<Env, 'DISCORD_GUILD_IDS' | 'DISCORD_APPLICATION_ID'>,
+  env: Pick<Env, 'DISCORD_APPLICATION_ID'>,
 ):
   | {
       message: ChannelMessage;
@@ -352,6 +346,45 @@ export const parseModelCommand = (
   const message = interactionRequest(d, env);
   return (
     message && { message, token: d.token, choice: d.data.options?.[0]?.value }
+  );
+};
+
+const modeCommandSchema = z.object({
+  type: z.literal('GATEWAY_INTERACTION_CREATE'),
+  data: interactionSchema.extend({
+    type: z.literal(2),
+    data: z.object({
+      name: z.enum(['channel-mode', 'server-mode']),
+      options: z.array(z.object({ value: z.enum(MODE_CHOICES) })).optional(),
+    }),
+  }),
+});
+
+/** Without a `choice`, the command only shows the current mode. */
+export const parseModeCommand = (
+  event: unknown,
+  env: Pick<Env, 'DISCORD_APPLICATION_ID'>,
+):
+  | {
+      message: ChannelMessage;
+      token: string;
+      scope: 'channel' | 'server';
+      choice?: (typeof MODE_CHOICES)[number];
+    }
+  | undefined => {
+  const parsed = modeCommandSchema.safeParse(event);
+  if (!parsed.success) {
+    return;
+  }
+  const d = parsed.data.data;
+  const message = interactionRequest(d, env);
+  return (
+    message && {
+      message,
+      token: d.token,
+      scope: d.data.name === 'server-mode' ? 'server' : 'channel',
+      choice: d.data.options?.[0]?.value,
+    }
   );
 };
 
@@ -375,7 +408,7 @@ const modalSubmissionSchema = z.object({
 
 export const parseModalSubmission = (
   event: unknown,
-  env: Pick<Env, 'DISCORD_GUILD_IDS' | 'DISCORD_APPLICATION_ID'>,
+  env: Pick<Env, 'DISCORD_APPLICATION_ID'>,
 ):
   | { message: ChannelMessage; token: string; submission: string }
   | undefined => {

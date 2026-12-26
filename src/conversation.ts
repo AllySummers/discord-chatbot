@@ -31,12 +31,7 @@ import {
   saveModel,
   type ModelId,
 } from './model';
-import {
-  inServer,
-  memoryCommand,
-  snowflake,
-  type ChannelMessage,
-} from './policy';
+import { memoryCommand, snowflake, type ChannelMessage } from './policy';
 import { scheduledTask, type ScheduledTask } from './scheduling';
 import { createWorkspace } from './workspace';
 
@@ -204,7 +199,8 @@ export class Conversation extends Think<Env> {
 
   private checkScope(guildId: string, channelId: string) {
     if (
-      !inServer(this.env, guildId, channelId) ||
+      !snowflake(guildId) ||
+      !snowflake(channelId) ||
       this.name !== `${guildId}:${channelId}`
     ) {
       throw new Error('Invalid conversation scope.');
@@ -429,6 +425,11 @@ export class Conversation extends Think<Env> {
       !['message', 'agent'].includes(task.mode)
     ) {
       throw new Error('Invalid scheduled task.');
+    }
+    // Scheduled tasks don't pass through the Gateway, which checks the rest.
+    const gateway = this.env.DISCORD_GATEWAY.getByName('default');
+    if ((await gateway.channelMode(task.guildId, task.channelId)) === 'off') {
+      return;
     }
     // The callback's time can move on retry; a one-shot's ID cannot.
     const id = `schedule:${scheduleId}`;

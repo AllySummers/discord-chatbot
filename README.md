@@ -1,6 +1,6 @@
 # Discord + Cloudflare Think
 
-Single-persona Discord bot, running live in Discord, though not every feature has been verified there. It deploys to the `duckpond` Worker at `duckpond.ay.ms`. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. Apart from answers to `/model` and `/models`, **only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
+Single-persona Discord bot, running live in Discord, though not every feature has been verified there. It deploys to the `duckpond` Worker at `duckpond.ay.ms`. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. Apart from answers to slash commands, **only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
 
 ```text
 Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
@@ -15,8 +15,8 @@ Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
 ## Manual setup
 
 1. Keep one bot token per Worker. Enable Message Content Intent, View Channel, Read Message History, Send Messages, Add Reactions, Attach Files and Send Messages in Threads as needed.
-2. `cp .env.example .env.config` and fill in application/bot ID and `DISCORD_GUILD_IDS`, a comma-separated list of server IDs. Inviting the bot to a server is not enough: it ignores any server not in the list, and changes need a deploy. Optionally set `DISCORD_OWNER_ID` for recognition, not extra permissions. The bot works in **every channel and thread it can see in those servers**, including private and new ones. Discord's permissions are the only limit: to keep it out of a channel, deny the bot View Channel there. With Administrator it sees everything. Messages in private channels go to the model provider too. DMs are ignored.
-3. Every one of those channels gets ambient inference, so the bot can join in without being mentioned. Channels it can read but not post in still cost money, so hide those from it. It can also **read any channel it can see, from any channel in the same server**, so someone in a public channel can ask it about a private one. Nothing checks whether the person asking has access. What it reads stays in that conversation's transcript, files and summaries, even if permissions change later.
+2. `cp .env.example .env.config` and fill in application/bot ID and `DISCORD_GUILD_IDS`, a comma-separated list of server IDs. The bot is on in those servers from the start. Set `DISCORD_OWNER_ID` to your user ID so you can turn it on in others without a deploy. Until someone changes [where it takes part](#where-it-takes-part), the bot works in **every channel and thread it can see in those servers**, including private and new ones. To keep it from seeing a channel at all, deny the bot View Channel there. With Administrator it sees everything. Messages in private channels go to the model provider too. DMs are ignored.
+3. By default every one of those channels gets ambient inference, so the bot can join in without being mentioned. Channels it can read but not post in still cost money, so hide those from it or turn it off there. It can also **read any channel it can see, from any channel in the same server**, so someone in a public channel can ask it about a private one. Nothing checks whether the person asking has access. What it reads stays in that conversation's transcript, files and summaries, even if permissions change later.
 4. Create a GitHub account for the bot and a token for it (see [GitHub](#github)).
 5. Put only `DISCORD_BOT_TOKEN`, `GITHUB_TOKEN` and a different random `GATEWAY_ADMIN_SECRET` (at least 32 characters) in ignored `.dev.vars` for local use and `.env.deploy` for deployment. For Claude, store your Anthropic key in AI Gateway, not in these files (see [Model and limits](#model-and-limits)). Never put secrets in `.env.config` or the prompt.
 
@@ -34,13 +34,29 @@ mise run deploy            # cf deploy with the secrets in .env.deploy
 
 Authenticate the **cf** CLI before deployment. Deploying restarts running conversations and the Gateway so they pick up the new code straight away, which can interrupt a reply in progress. On a new Worker the Gateway starts disabled; later deploys leave it on or off as it was. `GET /health` is public. Use `POST /admin/gateway/start`, `/status` or `/stop` with `Authorization: Bearer <GATEWAY_ADMIN_SECRET>`. No public agent router, chat, webhook or tool endpoints. Stopping the Gateway does not cancel scheduled or already accepted work. See [Gateway recovery](docs/gateway.md) and the [smoke checklist](docs/discord-smoke.md).
 
+## Where it takes part
+
+Each server, channel and thread can have a mode, saved in the Gateway Durable Object and changed from Discord without a deploy:
+
+| Mode       | The bot                                                                              |
+| ---------- | ------------------------------------------------------------------------------------ |
+| `ambient`  | Sees every message and can join in. Starting mode of listed servers.                 |
+| `mentions` | Sees only mentions, replies to it, and clicks and forms on its messages.             |
+| `off`      | Ignores everything except slash commands. Scheduled tasks that come due are dropped. |
+
+**`/channel-mode`** sets the mode of the channel or thread it is used in, and by default needs Manage Channels. **`/server-mode`** sets it for the whole server, and needs Manage Server. Leave out the option to see the current mode. A thread uses its own mode, then its parent channel's, then the server's, so a channel set to `ambient` stays on in a server set to `off`. Pick `Default` to remove a channel's or thread's own mode. Forum posts are threads, but a forum itself can't have a mode because commands only run inside its posts. Work already accepted when the mode changes still finishes.
+
+**New servers start off.** In a server not in `DISCORD_GUILD_IDS`, only `DISCORD_OWNER_ID` can turn the bot on, with `/server-mode`, because the bot spends the owner's money. After that, anyone Discord lets use the commands can change the modes, so remove the bot from a server to withdraw it for good. A saved server mode replaces the one from `DISCORD_GUILD_IDS`.
+
+A mode is not a privacy setting: the bot can still read a channel that is `off` when asked from another channel. Deny it View Channel to prevent that.
+
 ## Model and limits
 
 The model is set in [`src/model.ts`](src/model.ts), not in the environment. `MODELS` lists what a conversation may use and `DEFAULT_MODEL` is what it uses unless another was chosen with `/model`.
 
 **`/models`** shows the current model and lists the available ones. **`/model`** changes it for that channel or thread from the next reply. Pick `Default` to follow `DEFAULT_MODEL` again. Threads don't inherit their channel's choice. Everyone in the channel sees the answers.
 
-Anyone can use `/models`. By default `/model` needs the Manage Channels permission, because models differ in cost. To change who can use either, open **Server Settings > Integrations** in Discord and select the bot. Discord enforces this, and the bot has no check of its own. The Gateway registers both commands every time it connects, with one request per server in `DISCORD_GUILD_IDS`, so they need no separate step after a deploy.
+Anyone can use `/models`. By default `/model` needs the Manage Channels permission, because models differ in cost. To change who can use either, open **Server Settings > Integrations** in Discord and select the bot. Discord enforces this, and the bot has no check of its own. The same goes for the [mode commands](#where-it-takes-part), except that turning on a new server also needs the owner. The Gateway registers all commands in every server the bot is in when it first connects after a restart, and when it joins a server, so they need no separate step after a deploy.
 
 **Claude** runs through Cloudflare AI Gateway with your own Anthropic key, so Anthropic bills your Claude Console account. Before the first deploy:
 

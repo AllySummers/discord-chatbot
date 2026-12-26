@@ -1,7 +1,9 @@
 import {
   bulkOverwriteGuildApplicationCommands,
   createInteractionResponse,
+  getChannel,
   getCurrentUser,
+  getCurrentUserGuilds,
   InteractionCallbackType,
 } from '@discordkit/client';
 import { GatewayConnection } from '@discordkit/gateway';
@@ -12,12 +14,14 @@ import { describeDiscordRestError } from './discord-rest';
 import { configureDiscord } from './discordkit-rest';
 import type { Env } from './env';
 import { DEFAULT_MODEL, MODELS } from './model';
+import { hasChannelModes, loadMode, saveMode, type Mode } from './modes';
 import {
   type ChannelMessage,
   guildIds,
   parseGatewayInteraction,
   parseGatewayMessage,
   parseModalSubmission,
+  parseModeCommand,
   parseModelCommand,
 } from './policy';
 import { conversationFor } from './routing';
@@ -28,6 +32,10 @@ const gatewayInfo = z.object({
     remaining: z.number().int().nonnegative(),
     reset_after: z.number().nonnegative(),
   }),
+});
+const guildCreate = z.object({
+  type: z.literal('GUILD_CREATE'),
+  data: z.object({ id: z.string() }),
 });
 const WATCHDOG_MS = 60_000;
 const sessionSchema = z.object({
@@ -40,6 +48,15 @@ const modelList = MODELS.map(
   (id) => `- \`${id}\`${id === DEFAULT_MODEL ? ' (default)' : ''}`,
 ).join('\n');
 
+const NOT_ENABLED =
+  'I am not turned on in this server. My owner can turn me on with `/server-mode`.';
+
+const modeEffects: Record<Mode, string> = {
+  off: 'I ignore everything',
+  mentions: 'I answer only mentions, replies to me and my buttons',
+  ambient: 'I can join in without being asked',
+};
+
 const acknowledge = (interaction: string, token: string) =>
   createInteractionResponse(
     {
@@ -50,11 +67,38 @@ const acknowledge = (interaction: string, token: string) =>
     { anonymous: true },
   );
 
+/** Runs a slash command and posts the text it returns. */
+const answer = async (
+  { message, token }: { message: ChannelMessage; token: string },
+  run: () => Promise<string>,
+) => {
+  try {
+    const content = await run();
+    await createInteractionResponse(
+      {
+        interaction: message.id,
+        token,
+        body: {
+          type: InteractionCallbackType.CHANNEL_MESSAGE_WITH_SOURCE,
+          data: { content },
+        },
+      },
+      { anonymous: true },
+    );
+  } catch (error) {
+    console.error('discord-gateway: slash command failed', {
+      reason: describeDiscordRestError(error),
+    });
+  }
+};
+
 /** One socket per bot. The alarm restores the connection after object restart. */
 export class DiscordkitGateway extends DurableObject<Env> {
   private connection: GatewayConnection | null = null;
   private enabled = false;
   private starting = false;
+  private readonly registered = new Set<string>();
+  private readonly parents = new Map<string, string | undefined>();
   private sessionWrites: Promise<void> = Promise.resolve();
   private fatalWrite: Promise<void> = Promise.resolve();
 
@@ -173,26 +217,51 @@ export class DiscordkitGateway extends DurableObject<Env> {
         },
       });
       connection.onDispatch(({ type, data }) => {
+        // Sent when the bot joins a server, and for each one on a new session.
+        const guild = guildCreate.safeParse({ type, data });
+        if (guild.success) {
+          this.ctx.waitUntil(this.registerCommands(guild.data.data.id));
+          return;
+        }
         // Each parser rejects the event types it does not handle.
         const event = { type: `GATEWAY_${type}`, data };
         const command = parseModelCommand(event, this.env);
         if (command) {
-          this.ctx.waitUntil(this.handleModelCommand(command));
+          this.ctx.waitUntil(
+            answer(command, () => this.runModelCommand(command)),
+          );
+          return;
+        }
+        const modeCommand = parseModeCommand(event, this.env);
+        if (modeCommand) {
+          this.ctx.waitUntil(
+            answer(modeCommand, () => this.runModeCommand(modeCommand)),
+          );
           return;
         }
         const submission = parseModalSubmission(event, this.env);
         if (submission) {
-          this.ctx.waitUntil(this.handleModalSubmission(submission));
+          this.ctx.waitUntil(
+            this.ifActive(submission.message, () =>
+              this.handleModalSubmission(submission),
+            ),
+          );
           return;
         }
         const interaction = parseGatewayInteraction(event, this.env);
         if (interaction) {
-          this.ctx.waitUntil(this.handleInteraction(interaction));
+          this.ctx.waitUntil(
+            this.ifActive(interaction.message, () =>
+              this.handleInteraction(interaction),
+            ),
+          );
           return;
         }
         const message = parseGatewayMessage(event, this.env);
         if (message) {
-          this.ctx.waitUntil(this.deliver(message));
+          this.ctx.waitUntil(
+            this.ifActive(message, () => this.deliver(message)),
+          );
         }
       });
       connection.onStateChange((state) => {
@@ -210,7 +279,7 @@ export class DiscordkitGateway extends DurableObject<Env> {
       );
       this.connection = connection;
       connection.connect();
-      this.ctx.waitUntil(this.registerCommands());
+      this.ctx.waitUntil(this.registerAllCommands());
     } catch {
       console.error('discord-gateway: connection attempt failed');
       this.connection = null;
@@ -219,55 +288,144 @@ export class DiscordkitGateway extends DurableObject<Env> {
     }
   }
 
-  /** Runs on every connection, so a deploy updates the commands by itself. */
-  private async registerCommands(): Promise<void> {
-    await Promise.all(
-      guildIds(this.env).map(async (guild) => {
-        try {
-          await bulkOverwriteGuildApplicationCommands({
-            application: this.env.DISCORD_APPLICATION_ID,
-            guild,
-            body: COMMANDS,
-          });
-        } catch (error) {
-          console.error('discord-gateway: command registration failed', {
-            guild,
-            reason: describeDiscordRestError(error),
-          });
-        }
-      }),
-    );
-  }
-
-  private async handleModelCommand({
-    message,
-    token,
-    choice,
-  }: NonNullable<ReturnType<typeof parseModelCommand>>): Promise<void> {
+  /**
+   * Runs on every connection, so a deploy updates the commands by itself. A
+   * resumed session gets no GUILD_CREATE events, so list the servers instead.
+   */
+  private async registerAllCommands(): Promise<void> {
     try {
-      const conversation = await conversationFor(this.env, message);
-      const content =
-        choice === undefined
-          ? `This conversation uses \`${await conversation.currentModel()}\`. Available models:\n${modelList}`
-          : `This conversation will use \`${await conversation.selectModel(
-              choice === 'default' ? undefined : choice,
-            )}\` from the next reply.`;
-      await createInteractionResponse(
-        {
-          interaction: message.id,
-          token,
-          body: {
-            type: InteractionCallbackType.CHANNEL_MESSAGE_WITH_SOURCE,
-            data: { content },
-          },
-        },
-        { anonymous: true },
+      const guilds = await getCurrentUserGuilds({});
+      await Promise.all(
+        guilds.map(async ({ id }) => id && this.registerCommands(id)),
       );
     } catch (error) {
-      console.error('discord-gateway: model command failed', {
+      console.error('discord-gateway: listing servers failed', {
         reason: describeDiscordRestError(error),
       });
     }
+  }
+
+  private async registerCommands(guild: string): Promise<void> {
+    if (this.registered.has(guild)) {
+      return;
+    }
+    this.registered.add(guild);
+    try {
+      await bulkOverwriteGuildApplicationCommands({
+        application: this.env.DISCORD_APPLICATION_ID,
+        guild,
+        body: COMMANDS,
+      });
+    } catch (error) {
+      this.registered.delete(guild);
+      console.error('discord-gateway: command registration failed', {
+        guild,
+        reason: describeDiscordRestError(error),
+      });
+    }
+  }
+
+  /** The server's mode, or undefined if the owner never turned the bot on there. */
+  private serverMode(guildId: string): Mode | undefined {
+    return (
+      loadMode(this.ctx.storage.kv, { guildId }) ??
+      (guildIds(this.env).includes(guildId) ? 'ambient' : undefined)
+    );
+  }
+
+  /** A thread's own mode, then its parent channel's, then the server's. */
+  public async channelMode(guildId: string, channelId: string): Promise<Mode> {
+    const { kv } = this.ctx.storage;
+    const server = this.serverMode(guildId);
+    if (!server) {
+      return 'off';
+    }
+    const own = loadMode(kv, { guildId, channelId });
+    // Without any channel modes there is nothing to inherit, so skip the lookup.
+    if (own || !hasChannelModes(kv, guildId)) {
+      return own ?? server;
+    }
+    const parent = await this.parentOf(channelId);
+    return (parent && loadMode(kv, { guildId, channelId: parent })) || server;
+  }
+
+  /** A thread's channel. For a channel it is the category, which has no mode. */
+  private async parentOf(channelId: string): Promise<string | undefined> {
+    if (!this.parents.has(channelId)) {
+      configureDiscord(this.env.DISCORD_BOT_TOKEN);
+      const channel = await getChannel({ channel: channelId });
+      this.parents.set(
+        channelId,
+        ('parentId' in channel && channel.parentId) || undefined,
+      );
+    }
+    return this.parents.get(channelId);
+  }
+
+  private async ifActive(
+    message: ChannelMessage,
+    handle: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      const mode = await this.channelMode(message.guildId, message.channelId);
+      if (mode === 'ambient' || (mode === 'mentions' && message.explicit)) {
+        await handle();
+      }
+    } catch (error) {
+      // Drop the event, as the bot may be off here.
+      console.error('discord-gateway: channel mode lookup failed', {
+        reason: describeDiscordRestError(error),
+      });
+    }
+  }
+
+  private async runModelCommand({
+    message,
+    choice,
+  }: NonNullable<ReturnType<typeof parseModelCommand>>): Promise<string> {
+    if (!this.serverMode(message.guildId)) {
+      return NOT_ENABLED;
+    }
+    const conversation = await conversationFor(this.env, message);
+    return choice === undefined
+      ? `This conversation uses \`${await conversation.currentModel()}\`. Available models:\n${modelList}`
+      : `This conversation will use \`${await conversation.selectModel(
+          choice === 'default' ? undefined : choice,
+        )}\` from the next reply.`;
+  }
+
+  private async runModeCommand({
+    message: { guildId, channelId, author },
+    scope,
+    choice,
+  }: NonNullable<ReturnType<typeof parseModeCommand>>): Promise<string> {
+    const { kv } = this.ctx.storage;
+    // Whoever adds the bot to a server must not be able to spend its budget.
+    if (
+      !this.serverMode(guildId) &&
+      (scope !== 'server' || author.id !== this.env.DISCORD_OWNER_ID)
+    ) {
+      return NOT_ENABLED;
+    }
+    if (scope === 'server') {
+      if (choice && choice !== 'default') {
+        saveMode(kv, { guildId }, choice);
+      }
+      const mode = this.serverMode(guildId) ?? 'off';
+      return `Server mode: \`${mode}\`. ${modeEffects[mode]}, except in channels with their own mode.`;
+    }
+    if (choice) {
+      saveMode(
+        kv,
+        { guildId, channelId },
+        choice === 'default' ? undefined : choice,
+      );
+    }
+    const mode = await this.channelMode(guildId, channelId);
+    const source = loadMode(kv, { guildId, channelId })
+      ? 'set here'
+      : 'from the parent channel or server';
+    return `Mode: \`${mode}\` (${source}). ${modeEffects[mode]}.`;
   }
 
   private async handleInteraction(

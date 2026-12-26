@@ -4,6 +4,7 @@ import {
   parseGatewayMessage,
   parseGatewayInteraction,
   parseModalSubmission,
+  parseModeCommand,
   parseModelCommand,
 } from '../src/policy';
 
@@ -11,11 +12,7 @@ const guild = '100000000000000001';
 const bot = '100000000000000002';
 const channel = '100000000000000004';
 const user = '100000000000000005';
-const secondGuild = '100000000000000007';
-const env = {
-  DISCORD_GUILD_IDS: `${guild}, ${secondGuild}`,
-  DISCORD_APPLICATION_ID: bot,
-};
+const env = { DISCORD_APPLICATION_ID: bot };
 const human = {
   id: '100000000000000003',
   guild_id: guild,
@@ -28,13 +25,10 @@ const parseMessage = (data: unknown) =>
   parseGatewayMessage({ type: 'GATEWAY_MESSAGE_CREATE', data }, env);
 
 describe('Discord ingress policy', () => {
-  it('accepts human messages and rejects bots, webhooks and foreign guilds', () => {
+  it('accepts human messages and rejects bots, webhooks and DMs', () => {
     expect(parseMessage(human)).toBeDefined();
-    expect(parseMessage({ ...human, guild_id: secondGuild })?.guildId).toBe(
-      secondGuild,
-    );
     for (const change of [
-      { guild_id: '100000000000000006' },
+      { guild_id: undefined },
       { author: { id: user, bot: true } },
       { webhook_id: '1' },
     ]) {
@@ -120,9 +114,10 @@ describe('Discord ingress policy', () => {
       [parseGatewayInteraction, click],
       [parseModalSubmission, modal],
       [parseModelCommand, command],
+      [parseModeCommand, { ...command, data: { name: 'server-mode' } }],
     ] as const;
     const wrong = [
-      { guild_id: '100000000000000009' },
+      { guild_id: undefined },
       { application_id: '100000000000000009' },
       { channel_id: 'general' },
       { member: { user: { id: user, bot: true } } },
