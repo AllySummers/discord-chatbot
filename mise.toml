@@ -27,7 +27,7 @@ run = "cf build"
 description = "Deploy the Worker, or validate with --dry-run"
 usage = 'flag "--dry-run" help="Validate without deploying"'
 env.DISCORD_APPLICATION_ID = { required = true }
-env.DISCORD_GUILD_ID = { required = true }
+env.DISCORD_GUILD_IDS = { required = true }
 # By default, running conversations keep their old code for up to 5 minutes.
 run = '''
 cf deploy --durable-objects-code-update-mode immediate \

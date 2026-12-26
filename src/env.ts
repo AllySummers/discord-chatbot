@@ -23,6 +23,7 @@ export interface Env {
   /** Belongs to the bot's own GitHub account, never to a person's. */
   GITHUB_TOKEN: string;
   DISCORD_APPLICATION_ID: string;
-  DISCORD_GUILD_ID: string;
+  /** Comma-separated. */
+  DISCORD_GUILD_IDS: string;
   DISCORD_OWNER_ID?: string;
 }
