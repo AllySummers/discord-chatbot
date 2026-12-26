@@ -88,3 +88,13 @@ oxfmt \
   {% if usage.list_different %}--list-different {% endif %} \
   {% for path in usage.paths %}{{path}} {% endfor %}
 '''
+
+[tasks.ci]
+description = "Run every check in parallel"
+depends = [
+  "format --check",
+  "lint --format=github",
+  "typecheck",
+  "test",
+  "build",
+]
