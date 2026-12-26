@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Env } from './env';
-import { snowflake } from './policy';
+import { guildIds, snowflake } from './policy';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -29,7 +29,7 @@ app.post('/admin/gateway/:action', async (c) => {
     case 'start':
       if (
         !snowflake(env.DISCORD_APPLICATION_ID) ||
-        !snowflake(env.DISCORD_GUILD_ID) ||
+        !guildIds(env).every((id) => snowflake(id)) ||
         (env.DISCORD_OWNER_ID && !snowflake(env.DISCORD_OWNER_ID)) ||
         !env.LOADER ||
         !env.AI

@@ -43,7 +43,7 @@ export default defineConfig({
       DISCORD_APPLICATION_ID: bindings.text(
         process.env.DISCORD_APPLICATION_ID ?? '',
       ),
-      DISCORD_GUILD_ID: bindings.text(process.env.DISCORD_GUILD_ID ?? ''),
+      DISCORD_GUILD_IDS: bindings.text(process.env.DISCORD_GUILD_IDS ?? ''),
       DISCORD_OWNER_ID: bindings.text(process.env.DISCORD_OWNER_ID ?? ''),
     },
     exports: {

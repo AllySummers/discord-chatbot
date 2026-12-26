@@ -10,7 +10,11 @@ const guild = '100000000000000001';
 const bot = '100000000000000002';
 const channel = '100000000000000004';
 const user = '100000000000000005';
-const env = { DISCORD_GUILD_ID: guild, DISCORD_APPLICATION_ID: bot };
+const secondGuild = '100000000000000007';
+const env = {
+  DISCORD_GUILD_IDS: `${guild}, ${secondGuild}`,
+  DISCORD_APPLICATION_ID: bot,
+};
 const human = {
   id: '100000000000000003',
   guild_id: guild,
@@ -25,6 +29,9 @@ const parseMessage = (data: unknown) =>
 describe('Discord ingress policy', () => {
   it('accepts human messages and rejects bots, webhooks and foreign guilds', () => {
     expect(parseMessage(human)).toBeDefined();
+    expect(parseMessage({ ...human, guild_id: secondGuild })?.guildId).toBe(
+      secondGuild,
+    );
     for (const change of [
       { guild_id: '100000000000000006' },
       { author: { id: user, bot: true } },

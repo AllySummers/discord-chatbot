@@ -13,7 +13,7 @@ export const conversationFor = (
   },
 ) => {
   if (!inServer(env, guildId, channelId)) {
-    throw new Error('Channel outside the configured server.');
+    throw new Error('Channel outside the configured servers.');
   }
   return getAgentByName(env.CONVERSATIONS, `${guildId}:${channelId}`);
 };
