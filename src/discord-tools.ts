@@ -191,6 +191,27 @@ const checkMessageScope = (
   }
 };
 
+/** Discord's own tally, which is approximate until the results are final. */
+const summarizePoll = ({
+  question,
+  answers,
+  allowMultiselect,
+  expiry,
+  results,
+}: NonNullable<Message['poll']>) => ({
+  question: question.text,
+  answers: answers.map(({ answerId, pollMedia }) => ({
+    text: pollMedia.text,
+    // Discord lists only answers with votes, or sends no results if unknown.
+    votes: results
+      ? (results.answerCounts.find(({ id }) => id === answerId)?.count ?? 0)
+      : null,
+  })),
+  multi_select: allowMultiselect,
+  ends_at: expiry,
+  results_final: results?.isFinalized ?? false,
+});
+
 const summarizeMessage = (
   entry: Message,
   guildId: string,
@@ -221,6 +242,7 @@ const summarizeMessage = (
     reactions: (entry.reactions ?? [])
       .slice(0, 10)
       .map((reaction) => ({ emoji: reaction.emoji, count: reaction.count })),
+    ...(entry.poll && { poll: summarizePoll(entry.poll) }),
     timestamp: entry.timestamp,
     url: `https://discord.com/channels/${guildId}/${channelId}/${entry.id}`,
   };
@@ -255,7 +277,8 @@ const nonceForCall = async (callId: string) =>
 
 const sendMessage = async (
   context: ToolContext,
-  body: Parameters<typeof createMessage>[0]['body'],
+  // Discordkit's types leave out polls, but it sends them all the same.
+  body: Parameters<typeof createMessage>[0]['body'] & { poll?: object },
   replyTo?: string,
 ) => {
   const nonce = await nonceForCall(context.callId);
@@ -422,10 +445,14 @@ const postMeme = async (
   return { message_id: sent.id, image_url: imageUrl.href };
 };
 
+/** Polls take a custom emoji's ID alone, or a Unicode emoji as its name. */
+const pollEmoji = (value: string) =>
+  customEmoji.test(value) ? { id: value.split(':').at(1) } : { name: value };
+
 const tools = {
   discord_start_typing: tool({
     description:
-      'Show the typing indicator in this channel. You MUST call this before every discord_send_message, meme_generate or memeboat_create_meme call; each one fails unless you have called this since the last. Call it on its own as soon as you decide to send something, before writing the message or captions.',
+      'Show the typing indicator in this channel. You MUST call this before every discord_send_message, discord_create_poll, meme_generate or memeboat_create_meme call; each one fails unless you have called this since the last. Call it on its own as soon as you decide to send something, before writing the message or captions.',
     schema: z.strictObject({}),
     execute: async (context) => {
       await triggerTypingIndicator({ channel: context.currentChannel });
@@ -516,6 +543,55 @@ const tools = {
           ...(args.content && { content: args.content }),
           ...(files && { files }),
           ...layout,
+        },
+        args.reply_to,
+      );
+      return { message_id: sent.id };
+    },
+  }),
+  discord_create_poll: tool({
+    description:
+      'Post a native Discord poll in the current channel. You MUST call discord_start_typing first, every time. Discord counts the votes and posts the results when the poll ends. Polls cannot be edited. To read the votes at any time, use discord_get_message with the returned message_id.',
+    schema: z.strictObject({
+      question: z.string().trim().min(1).max(300),
+      answers: z
+        .array(
+          z.strictObject({
+            text: z.string().trim().min(1).max(55),
+            emoji: emoji.optional(),
+          }),
+        )
+        .min(2)
+        .max(10),
+      hours: z
+        .int()
+        .min(1)
+        .max(768)
+        .default(24)
+        .describe('How long the poll stays open, up to 32 days.'),
+      multi_select: z
+        .boolean()
+        .default(false)
+        .describe('Let people choose more than one answer.'),
+      reply_to: messageIdSchema.optional(),
+    }),
+    write: true,
+    needsTyping: true,
+    execute: async (context, args) => {
+      const sent = await sendMessage(
+        context,
+        {
+          poll: {
+            question: { text: args.question },
+            answers: args.answers.map((answer) => ({
+              poll_media: {
+                text: answer.text,
+                ...(answer.emoji && { emoji: pollEmoji(answer.emoji) }),
+              },
+            })),
+            duration: args.hours,
+            allow_multiselect: args.multi_select,
+          },
         },
         args.reply_to,
       );
@@ -711,7 +787,7 @@ const tools = {
   }),
   discord_get_message: tool({
     description:
-      'Read one message in any channel you can see. Prefer a message link if supplied.',
+      'Read one message in any channel you can see, including the votes so far if it has a poll. Prefer a message link if supplied.',
     schema: z.strictObject({ channel, message: messageOrLink }),
     execute: async (context, args) => {
       const entry = await fetchMessage(context, args);
