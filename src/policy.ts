@@ -73,7 +73,7 @@ export interface Attachment {
   from_reply?: boolean;
   /** Carries an access token. Never show it to the model or log it. */
   url?: string;
-  /** Where the file was saved in the workspace. */
+  /** Where the file was saved, if it was: the workspace or `sandbox:/`. */
   path?: string;
   error?: string;
 }

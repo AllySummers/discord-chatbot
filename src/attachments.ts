@@ -74,12 +74,13 @@ const safeName = (name: string) =>
   [...name.replaceAll(/[^\p{L}\p{N}._-]+/gu, '_')].slice(-60).join('');
 
 /**
- * Copies Discord attachments into the workspace. The result is safe to show the
- * model: it has a path or an error for each file, and never its tokenised URL.
+ * Copies Discord attachments into the workspace, or the sandbox if they are too
+ * large for it. Without a sandbox, large files are listed but not downloaded.
+ * The result is safe to show the model: it never has a file's tokenised URL.
  */
 export const saveAttachments = async (
   files: Files,
-  sandbox: Pick<Sandbox, 'download'>,
+  sandbox: Pick<Sandbox, 'download'> | undefined,
   messageId: string,
   attachments: Attachment[],
 ) => {
@@ -94,6 +95,10 @@ export const saveAttachments = async (
       if (attachment.size > MAX_FILE_BYTES) {
         if (attachment.size > MAX_SANDBOX_FILE_BYTES) {
           throw new TooLargeError('500 MiB');
+        }
+        if (!sandbox) {
+          saved.push(details);
+          continue;
         }
         const path = `/root/attachments/${messageId}/${name}`;
         await sandbox.download(

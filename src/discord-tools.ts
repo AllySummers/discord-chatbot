@@ -90,7 +90,7 @@ export interface ToolContext {
   }>;
   /** Reads a file from the workspace or the sandbox. */
   readFile: (path: string) => Promise<ArrayBuffer>;
-  /** Saves files to the workspace. The result has paths, never Discord URLs. */
+  /** Downloads files. The result has paths or errors, never Discord URLs. */
   saveAttachments: (
     messageId: string,
     attachments: Attachment[],

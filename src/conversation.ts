@@ -516,7 +516,9 @@ export class Conversation extends Think<Env> {
       !this.limited(message.explicit ? 'explicit' : 'ambient', Date.now())
         ? await saveAttachments(
             this.workspace.fs,
-            this.sandbox,
+            // Large files would hold up the reply, so the model fetches those it
+            // needs. It can't for a modal's uploads, which are on no message.
+            message.interaction && this.sandbox,
             message.id,
             message.attachments,
           )

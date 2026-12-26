@@ -84,6 +84,20 @@ describe('Discord attachments', () => {
     expect(files.writeFile).not.toHaveBeenCalled();
   });
 
+  it('only lists a file over 20 MiB when there is no sandbox', async () => {
+    const files = workspace();
+    const fetch = serve('hello');
+    const size = 20 * 1024 * 1024 + 1;
+
+    const saved = await saveAttachments(files, undefined, message, [
+      { ...attachment, size },
+    ]);
+
+    expect(saved).toEqual([{ id: attachment.id, filename: 'notes.txt', size }]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(files.writeFile).not.toHaveBeenCalled();
+  });
+
   it('keeps a hostile filename inside the message folder', async () => {
     serve('hello');
     const [saved] = await saveAttachments(workspace(), sandbox(), message, [
