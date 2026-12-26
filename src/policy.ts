@@ -229,8 +229,8 @@ const interactionSchema = z.object({
 });
 
 /**
- * The checks and fields that clicks and modal submissions share. Both are
- * explicit requests from a person.
+ * The checks and fields that clicks, modal submissions and commands share. All
+ * are explicit requests from a person.
  */
 const interactionRequest = (
   d: z.output<typeof interactionSchema>,
@@ -319,6 +319,35 @@ export const parseGatewayInteraction = (
       interactionMessageId: d.message.id,
     },
   };
+};
+
+const modelCommandSchema = z.object({
+  type: z.literal('GATEWAY_INTERACTION_CREATE'),
+  data: interactionSchema.extend({
+    type: z.literal(2),
+    data: z.object({
+      name: z.literal('model'),
+      options: z
+        .array(z.object({ name: z.literal('model'), value: z.string() }))
+        .optional(),
+    }),
+  }),
+});
+
+/** `choice` is undefined when the command only asks for the current model. */
+export const parseModelCommand = (
+  event: unknown,
+  env: Pick<Env, 'DISCORD_GUILD_IDS' | 'DISCORD_APPLICATION_ID'>,
+): { message: ChannelMessage; token: string; choice?: string } | undefined => {
+  const parsed = modelCommandSchema.safeParse(event);
+  if (!parsed.success) {
+    return;
+  }
+  const d = parsed.data.data;
+  const message = interactionRequest(d, env);
+  return (
+    message && { message, token: d.token, choice: d.data.options?.[0]?.value }
+  );
 };
 
 const modalSubmissionSchema = z.object({

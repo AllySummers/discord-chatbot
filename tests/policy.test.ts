@@ -4,6 +4,7 @@ import {
   parseGatewayMessage,
   parseGatewayInteraction,
   parseModalSubmission,
+  parseModelCommand,
 } from '../src/policy';
 
 const guild = '100000000000000001';
@@ -91,7 +92,7 @@ describe('Discord ingress policy', () => {
     ]);
   });
 
-  it('rejects clicks and modal submissions from the wrong place or user', () => {
+  it('rejects interactions from the wrong place or user', () => {
     const common = {
       id: '100000000000000003',
       token: 'token',
@@ -114,9 +115,11 @@ describe('Discord ingress policy', () => {
         components: [],
       },
     };
+    const command = { ...common, type: 2, data: { name: 'model' } };
     const parsers = [
       [parseGatewayInteraction, click],
       [parseModalSubmission, modal],
+      [parseModelCommand, command],
     ] as const;
     const wrong = [
       { guild_id: '100000000000000009' },

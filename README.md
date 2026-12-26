@@ -36,7 +36,11 @@ Authenticate the **cf** CLI before deployment. Deploying restarts running conver
 
 ## Model and limits
 
-The model is set in [`src/model.ts`](src/model.ts), not in the environment. `MODELS` lists what a conversation may use and `DEFAULT_MODEL` (`claude-sonnet-5-6`) is what it uses unless another was saved. `Conversation.selectModel(id)` saves a choice per channel or thread from its next turn, and `selectModel()` returns to the default. Nothing calls it yet: there is no command or public route.
+The model is set in [`src/model.ts`](src/model.ts), not in the environment. `MODELS` lists what a conversation may use and `DEFAULT_MODEL` is what it uses unless another was chosen with `/model`.
+
+**`/model`** shows the current model, or changes it for that channel or thread from the next reply. Pick `Default` to follow `DEFAULT_MODEL` again. Threads don't inherit their channel's choice. Everyone in the channel sees the answer.
+
+By default it needs the Manage Channels permission, for showing the model too, because models differ in cost. To change who can use it, open **Server Settings > Integrations** in Discord and select the bot. Discord enforces this, and the bot has no check of its own. The Gateway registers the command in each server in `DISCORD_GUILD_IDS` every time it connects, so it needs no separate step after a deploy.
 
 **Claude** runs through Cloudflare AI Gateway with your own Anthropic key, so Anthropic bills your Claude Console account. Before the first deploy:
 

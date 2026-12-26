@@ -138,12 +138,17 @@ export class Conversation extends Think<Env> {
     return modelFor(this.env, loadModel(this.ctx.storage.kv));
   }
 
+  public currentModel() {
+    return loadModel(this.ctx.storage.kv);
+  }
+
   /**
    * Changes this conversation's model from its next turn. Omit the ID to follow
-   * the default. Nothing calls this yet; it is for a future command.
+   * the default.
    */
   public selectModel(id?: string) {
     saveModel(this.ctx.storage.kv, id);
+    return this.currentModel();
   }
 
   public override configureSession(session: Session) {
