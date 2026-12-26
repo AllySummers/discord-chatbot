@@ -1,10 +1,13 @@
 /* oxlint-disable eslint/no-await-in-loop -- Download one file at a time to bound Worker memory. */
 import type { Workspace } from '@cloudflare/computer';
 import { snowflake, type Attachment } from './policy';
+import type { Sandbox } from './sandbox';
 
 const ROOT = '/workspace/attachments';
 /** Discord's default limit for one file. */
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+/** Larger files skip the workspace and are streamed into the sandbox. */
+export const MAX_SANDBOX_FILE_BYTES = 500 * 1024 * 1024;
 const RETENTION_MS = 7 * 86_400_000;
 const DISCORD_EPOCH = 1_420_070_400_000;
 
@@ -12,6 +15,9 @@ type Files = Pick<Workspace['fs'], 'mkdir' | 'writeFile' | 'readdir' | 'rm'>;
 
 class TooLargeError extends Error {
   public override name = 'TooLargeError';
+  constructor(public readonly limit = '20 MiB') {
+    super();
+  }
 }
 
 /** Reads a response, or returns undefined once it passes `maxBytes`. */
@@ -34,10 +40,7 @@ export const readUpTo = async (response: Response, maxBytes: number) => {
   return bytes;
 };
 
-const download = async ({ url, size }: Attachment) => {
-  if (size > MAX_FILE_BYTES) {
-    throw new TooLargeError();
-  }
+const attachmentUrl = ({ url }: Attachment) => {
   const source = new URL(url ?? '');
   if (
     source.origin !== 'https://cdn.discordapp.com' ||
@@ -46,6 +49,11 @@ const download = async ({ url, size }: Attachment) => {
   ) {
     throw new Error('Not a Discord attachment URL.');
   }
+  return source;
+};
+
+const download = async (attachment: Attachment) => {
+  const source = attachmentUrl(attachment);
   const response = await fetch(source, {
     redirect: 'error',
     signal: AbortSignal.timeout(15_000),
@@ -66,11 +74,13 @@ const safeName = (name: string) =>
   [...name.replaceAll(/[^\p{L}\p{N}._-]+/gu, '_')].slice(-60).join('');
 
 /**
- * Copies Discord attachments into the workspace. The result is safe to show the
- * model: it has a path or an error for each file, and never its tokenised URL.
+ * Copies Discord attachments into the workspace, or the sandbox if they are too
+ * large for it. Without a sandbox, large files are listed but not downloaded.
+ * The result is safe to show the model: it never has a file's tokenised URL.
  */
 export const saveAttachments = async (
   files: Files,
+  sandbox: Pick<Sandbox, 'download'> | undefined,
   messageId: string,
   attachments: Attachment[],
 ) => {
@@ -81,9 +91,27 @@ export const saveAttachments = async (
       if (!snowflake(messageId) || !snowflake(attachment.id)) {
         throw new Error('Invalid attachment ID.');
       }
+      const name = `${attachment.id}-${safeName(attachment.filename)}`;
+      if (attachment.size > MAX_FILE_BYTES) {
+        if (attachment.size > MAX_SANDBOX_FILE_BYTES) {
+          throw new TooLargeError('500 MiB');
+        }
+        if (!sandbox) {
+          saved.push(details);
+          continue;
+        }
+        const path = `/root/attachments/${messageId}/${name}`;
+        await sandbox.download(
+          attachmentUrl(attachment).href,
+          path,
+          MAX_SANDBOX_FILE_BYTES,
+        );
+        saved.push({ ...details, path: `sandbox:${path}` });
+        continue;
+      }
       const bytes = await download(attachment);
       const directory = `${ROOT}/${messageId}`;
-      const path = `${directory}/${attachment.id}-${safeName(attachment.filename)}`;
+      const path = `${directory}/${name}`;
       await files.mkdir(directory, { recursive: true });
       await files.writeFile(path, bytes);
       saved.push({ ...details, size: bytes.byteLength, path });
@@ -96,7 +124,7 @@ export const saveAttachments = async (
         ...details,
         error:
           error instanceof TooLargeError
-            ? 'Larger than the 20 MiB limit.'
+            ? `Larger than the ${error.limit} limit.`
             : 'Could not be downloaded.',
       });
     }

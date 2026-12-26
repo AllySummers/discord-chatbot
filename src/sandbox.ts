@@ -62,6 +62,33 @@ export class Sandbox extends DurableObject<Env> {
     return { isNew };
   }
 
+  /** Has the container fetch a URL, so the Worker never holds the file. */
+  public async download(url: string, path: string, maxBytes: number) {
+    const { exitCode } = await this.exec(
+      [
+        'curl',
+        '--fail',
+        '--silent',
+        '--location',
+        '--create-dirs',
+        '--remove-on-error',
+        '--max-time',
+        '240',
+        '--max-filesize',
+        String(maxBytes),
+        '--output',
+        path,
+        // The URL is signed, so pass it on stdin to hide it from `ps`.
+        '--config',
+        '-',
+      ],
+      new Blob([`url = "${url}"`]).stream(),
+    );
+    if (exitCode !== 0) {
+      throw new Error('Download failed.');
+    }
+  }
+
   private async copy(command: string[], stdin?: ReadableStream<Uint8Array>) {
     const { exitCode, output } = await this.exec(
       ['timeout', '60', ...command],
