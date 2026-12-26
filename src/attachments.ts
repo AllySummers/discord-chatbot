@@ -1,6 +1,7 @@
 /* oxlint-disable eslint/no-await-in-loop -- Download one file at a time to bound Worker memory. */
 import type { Workspace } from '@cloudflare/computer';
 import { snowflake, type Attachment } from './policy';
+import type { Sandbox } from './sandbox';
 
 const ROOT = '/workspace/attachments';
 /** Discord's default limit for one file. */
@@ -10,17 +11,7 @@ export const MAX_SANDBOX_FILE_BYTES = 500 * 1024 * 1024;
 const RETENTION_MS = 7 * 86_400_000;
 const DISCORD_EPOCH = 1_420_070_400_000;
 
-/** Streams a URL into a sandbox file and returns the bytes written. */
-type SaveToSandbox = (
-  url: string,
-  path: string,
-  maxBytes: number,
-) => Promise<number>;
-
-type Files = Pick<Workspace['fs'], 'mkdir' | 'writeFile' | 'readdir' | 'rm'> & {
-  /** Set where the conversation has a sandbox to take large files. */
-  saveToSandbox?: SaveToSandbox;
-};
+type Files = Pick<Workspace['fs'], 'mkdir' | 'writeFile' | 'readdir' | 'rm'>;
 
 class TooLargeError extends Error {
   public override name = 'TooLargeError';
@@ -62,9 +53,6 @@ const attachmentUrl = ({ url }: Attachment) => {
 };
 
 const download = async (attachment: Attachment) => {
-  if (attachment.size > MAX_FILE_BYTES) {
-    throw new TooLargeError();
-  }
   const source = attachmentUrl(attachment);
   const response = await fetch(source, {
     redirect: 'error',
@@ -91,10 +79,11 @@ const safeName = (name: string) =>
  */
 export const saveAttachments = async (
   files: Files,
+  sandbox: Pick<Sandbox, 'download'>,
   messageId: string,
   attachments: Attachment[],
 ) => {
-  const saved: Array<Omit<Attachment, 'url'> & { note?: string }> = [];
+  const saved: Array<Omit<Attachment, 'url'>> = [];
   for (const attachment of attachments) {
     const { url: _url, ...details } = attachment;
     try {
@@ -102,22 +91,17 @@ export const saveAttachments = async (
         throw new Error('Invalid attachment ID.');
       }
       const name = `${attachment.id}-${safeName(attachment.filename)}`;
-      if (files.saveToSandbox && attachment.size > MAX_FILE_BYTES) {
+      if (attachment.size > MAX_FILE_BYTES) {
         if (attachment.size > MAX_SANDBOX_FILE_BYTES) {
           throw new TooLargeError('500 MiB');
         }
         const path = `/root/attachments/${messageId}/${name}`;
-        const size = await files.saveToSandbox(
+        await sandbox.download(
           attachmentUrl(attachment).href,
           path,
           MAX_SANDBOX_FILE_BYTES,
         );
-        saved.push({
-          ...details,
-          size,
-          path: `sandbox:${path}`,
-          note: 'Too large for the workspace, so it is only in the sandbox. Use sandbox_exec on it; it is lost when the sandbox goes idle.',
-        });
+        saved.push({ ...details, path: `sandbox:${path}` });
         continue;
       }
       const bytes = await download(attachment);

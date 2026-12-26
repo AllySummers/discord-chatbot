@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { pruneAttachments, saveAttachments } from '../src/attachments';
+import type { Sandbox } from '../src/sandbox';
 
 const message = '100000000000000003';
 const attachment = {
@@ -18,6 +19,10 @@ const workspace = (folders: string[] = []) => ({
     .fn<Files['readdir']>()
     .mockResolvedValue(folders.map((name) => ({ name }) as never)),
   rm: vi.fn<Files['rm']>().mockResolvedValue(),
+});
+
+const sandbox = () => ({
+  download: vi.fn<Sandbox['download']>().mockResolvedValue(),
 });
 
 const serve = (body: BodyInit) => {
@@ -40,7 +45,9 @@ describe('Discord attachments', () => {
     serve('hello');
     const path = `/workspace/attachments/${message}/${attachment.id}-notes.txt`;
 
-    const saved = await saveAttachments(files, message, [attachment]);
+    const saved = await saveAttachments(files, sandbox(), message, [
+      attachment,
+    ]);
 
     expect(saved).toEqual([
       { id: attachment.id, filename: 'notes.txt', size: 5, path },
@@ -51,9 +58,35 @@ describe('Discord attachments', () => {
     );
   });
 
+  it('has the sandbox download a file over 20 MiB', async () => {
+    const files = workspace();
+    const { download } = sandbox();
+    const size = 20 * 1024 * 1024 + 1;
+    const path = `/root/attachments/${message}/${attachment.id}-notes.txt`;
+
+    const saved = await saveAttachments(files, { download }, message, [
+      { ...attachment, size },
+    ]);
+
+    expect(saved).toEqual([
+      {
+        id: attachment.id,
+        filename: 'notes.txt',
+        size,
+        path: `sandbox:${path}`,
+      },
+    ]);
+    expect(download).toHaveBeenCalledWith(
+      attachment.url,
+      path,
+      500 * 1024 * 1024,
+    );
+    expect(files.writeFile).not.toHaveBeenCalled();
+  });
+
   it('keeps a hostile filename inside the message folder', async () => {
     serve('hello');
-    const [saved] = await saveAttachments(workspace(), message, [
+    const [saved] = await saveAttachments(workspace(), sandbox(), message, [
       { ...attachment, filename: '../../évil name.txt' },
     ]);
     expect(saved?.path).toBe(
@@ -66,16 +99,16 @@ describe('Discord attachments', () => {
     const files = workspace();
     const fetch = serve('hello');
 
-    const saved = await saveAttachments(files, message, [
+    const saved = await saveAttachments(files, sandbox(), message, [
       { ...attachment, url: 'https://example.com/notes.txt' },
       { ...attachment, url: 'http://cdn.discordapp.com/notes.txt' },
-      { ...attachment, size: 20 * 1024 * 1024 + 1 },
+      { ...attachment, size: 500 * 1024 * 1024 + 1 },
     ]);
 
     expect(saved.map(({ error }) => error)).toEqual([
       'Could not be downloaded.',
       'Could not be downloaded.',
-      'Larger than the 20 MiB limit.',
+      'Larger than the 500 MiB limit.',
     ]);
     expect(fetch).not.toHaveBeenCalled();
     expect(files.writeFile).not.toHaveBeenCalled();
@@ -88,7 +121,9 @@ describe('Discord attachments', () => {
       const files = workspace();
       serve(body);
 
-      const [saved] = await saveAttachments(files, message, [attachment]);
+      const [saved] = await saveAttachments(files, sandbox(), message, [
+        attachment,
+      ]);
 
       expect(saved).toMatchObject({ size: body.length });
       expect(files.writeFile).toHaveBeenCalledWith(
@@ -103,7 +138,9 @@ describe('Discord attachments', () => {
     const files = workspace();
     serve(new Uint8Array(20 * 1024 * 1024 + 1));
 
-    const [saved] = await saveAttachments(files, message, [attachment]);
+    const [saved] = await saveAttachments(files, sandbox(), message, [
+      attachment,
+    ]);
 
     expect(saved?.error).toBe('Larger than the 20 MiB limit.');
     expect(files.writeFile).not.toHaveBeenCalled();

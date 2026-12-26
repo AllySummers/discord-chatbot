@@ -81,7 +81,7 @@ export class Conversation extends Think<Env> {
       ),
     readFile: (path) => this.readFile(path),
     saveAttachments: (messageId, attachments) =>
-      saveAttachments(this.workspace.fs, messageId, attachments),
+      saveAttachments(this.workspace.fs, this.sandbox, messageId, attachments),
   });
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -516,6 +516,7 @@ export class Conversation extends Think<Env> {
       !this.limited(message.explicit ? 'explicit' : 'ambient', Date.now())
         ? await saveAttachments(
             this.workspace.fs,
+            this.sandbox,
             message.id,
             message.attachments,
           )

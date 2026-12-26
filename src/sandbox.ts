@@ -62,47 +62,36 @@ export class Sandbox extends DurableObject<Env> {
     return { isNew };
   }
 
-  /** Streams a URL into a file, so the Worker never holds all of it. */
+  /** Has the container fetch a URL, so the Worker never holds the file. */
   public async download(url: string, path: string, maxBytes: number) {
-    const response = await fetch(url, {
-      redirect: 'error',
-      signal: AbortSignal.timeout(240_000),
-    });
-    if (!response.ok || !response.body) {
+    const { exitCode } = await this.exec(
+      [
+        'curl',
+        '--fail',
+        '--silent',
+        '--location',
+        '--create-dirs',
+        '--remove-on-error',
+        '--max-time',
+        '240',
+        '--max-filesize',
+        String(maxBytes),
+        '--output',
+        path,
+        // The URL is signed, so pass it on stdin to hide it from `ps`.
+        '--config',
+        '-',
+      ],
+      new Blob([`url = "${url}"`]).stream(),
+    );
+    if (exitCode !== 0) {
       throw new Error('Download failed.');
     }
-    let length = 0;
-    const limited = new TransformStream<Uint8Array, Uint8Array>({
-      transform: (chunk, controller) => {
-        length += chunk.byteLength;
-        if (length > maxBytes) {
-          controller.error(new Error('Download is over the size limit.'));
-          return;
-        }
-        controller.enqueue(chunk);
-      },
-    });
-    const script = 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1"';
-    try {
-      await this.copy(
-        ['bash', '-c', script, 'bash', path],
-        response.body.pipeThrough(limited),
-        '300',
-      );
-    } catch (error) {
-      await this.copy(['rm', '-f', '--', path]);
-      throw error;
-    }
-    return length;
   }
 
-  private async copy(
-    command: string[],
-    stdin?: ReadableStream<Uint8Array>,
-    seconds = '60',
-  ) {
+  private async copy(command: string[], stdin?: ReadableStream<Uint8Array>) {
     const { exitCode, output } = await this.exec(
-      ['timeout', seconds, ...command],
+      ['timeout', '60', ...command],
       stdin,
     );
     if (exitCode !== 0) {

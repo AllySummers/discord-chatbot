@@ -720,7 +720,7 @@ const tools = {
   }),
   discord_get_attachments: tool({
     description:
-      'Download the files attached to an earlier message in any channel you can see, or retry ones that failed. Each result has the workspace path to open with `read`, or an error.',
+      'Download the files attached to an earlier message in any channel you can see, or retry ones that failed. Each result has a path or an error. Open `/workspace/` paths with `read`, and use `sandbox_exec` on `sandbox:/` ones.',
     schema: z.strictObject({ channel, message: messageOrLink }),
     execute: async (context, args) => {
       const entry = await fetchMessage(context, args);
