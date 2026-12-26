@@ -98,6 +98,8 @@ export class Sandbox extends DurableObject<Env> {
       env: {
         HOME: '/root',
         MISE_DATA_DIR: '/mise',
+        // mise's gh won't run in a clone whose mise config it doesn't trust.
+        MISE_TRUSTED_CONFIG_PATHS: '/',
         // gh won't run without a token. SandboxEgress replaces this one.
         GH_TOKEN: 'added-by-sandbox-egress',
       },
