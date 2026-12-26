@@ -58,8 +58,8 @@ const requestTo = (path: string) =>
   });
 
 let interactions = 0;
-/** Runs `/model` and returns the bot's answer. */
-const runCommand = async (options?: unknown[]) => {
+/** Runs a command and returns the bot's answer. */
+const runCommand = async (name: string, options?: unknown[]) => {
   interactions += 1;
   const id = String(100_000_000_000_000_000n + BigInt(interactions));
   const d = {
@@ -70,7 +70,7 @@ const runCommand = async (options?: unknown[]) => {
     channel_id: '100000000000000004',
     member: { user: { id: '100000000000000005' } },
     type: 2,
-    data: { name: 'model', options },
+    data: { name, options },
   };
   receive({
     data: JSON.stringify({
@@ -85,9 +85,9 @@ const runCommand = async (options?: unknown[]) => {
   return body.data.content;
 };
 const choose = (value: string) =>
-  runCommand([{ type: 3, name: 'model', value }]);
+  runCommand('model', [{ type: 3, name: 'model', value }]);
 
-describe('/model', () => {
+describe('/model and /models', () => {
   beforeEach(async () => {
     vi.stubGlobal('WebSocket', Socket);
     vi.stubGlobal('fetch', fetchMock);
@@ -111,24 +111,30 @@ describe('/model', () => {
     vi.unstubAllGlobals();
   });
 
-  it('is registered in the server for people who can manage channels', async () => {
-    const [command] = await requestTo(
+  it('lets anyone list models, but only channel managers change them', async () => {
+    const [list, change] = await requestTo(
       `/applications/${bot}/guilds/${guild}/commands`,
     );
-    expect(command).toMatchObject({
+    expect(list.name).toBe('models');
+    expect(list).not.toHaveProperty('default_member_permissions');
+    expect(change).toMatchObject({
       name: 'model',
       default_member_permissions: '16',
     });
     // Discord rejects a command with more choices than this.
-    expect(command.options[0].choices.length).toBeLessThanOrEqual(25);
+    expect(change.options[0].choices.length).toBeLessThanOrEqual(25);
   });
 
   it('shows, changes and resets the model', async () => {
     const other = MODELS.find((id) => id !== DEFAULT_MODEL)!;
-    await expect(runCommand()).resolves.toContain(DEFAULT_MODEL);
+    const uses = (id: string) => `This conversation uses \`${id}\`.`;
+    const list = await runCommand('models');
+    expect(list).toContain(uses(DEFAULT_MODEL));
+    expect(MODELS.filter((id) => !list.includes(`- \`${id}\``))).toEqual([]);
+
     await expect(choose(other)).resolves.toContain(other);
-    await expect(runCommand()).resolves.toContain(other);
+    await expect(runCommand('models')).resolves.toContain(uses(other));
     await expect(choose('default')).resolves.toContain(DEFAULT_MODEL);
-    await expect(runCommand()).resolves.toContain(DEFAULT_MODEL);
+    await expect(runCommand('models')).resolves.toContain(uses(DEFAULT_MODEL));
   });
 });

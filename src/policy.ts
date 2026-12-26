@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { MODEL_CHOICES } from './commands';
 import type { Env } from './env';
 
 export const snowflakePattern = /^\d{17,20}$/;
@@ -326,19 +327,23 @@ const modelCommandSchema = z.object({
   data: interactionSchema.extend({
     type: z.literal(2),
     data: z.object({
-      name: z.literal('model'),
-      options: z
-        .array(z.object({ name: z.literal('model'), value: z.string() }))
-        .optional(),
+      name: z.enum(['model', 'models']),
+      options: z.array(z.object({ value: z.enum(MODEL_CHOICES) })).optional(),
     }),
   }),
 });
 
-/** `choice` is undefined when the command only asks for the current model. */
+/** `/model` has a `choice`. `/models` doesn't, as it only shows them. */
 export const parseModelCommand = (
   event: unknown,
   env: Pick<Env, 'DISCORD_GUILD_IDS' | 'DISCORD_APPLICATION_ID'>,
-): { message: ChannelMessage; token: string; choice?: string } | undefined => {
+):
+  | {
+      message: ChannelMessage;
+      token: string;
+      choice?: (typeof MODEL_CHOICES)[number];
+    }
+  | undefined => {
   const parsed = modelCommandSchema.safeParse(event);
   if (!parsed.success) {
     return;

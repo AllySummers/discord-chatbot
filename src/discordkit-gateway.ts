@@ -7,10 +7,11 @@ import {
 import { GatewayConnection } from '@discordkit/gateway';
 import { DurableObject } from 'cloudflare:workers';
 import * as z from 'zod';
-import { COMMANDS, DEFAULT_CHOICE } from './commands';
+import { COMMANDS } from './commands';
 import { describeDiscordRestError } from './discord-rest';
 import { configureDiscord } from './discordkit-rest';
 import type { Env } from './env';
+import { DEFAULT_MODEL, MODELS } from './model';
 import {
   type ChannelMessage,
   guildIds,
@@ -34,6 +35,10 @@ const sessionSchema = z.object({
   sequence: z.number().int().nonnegative(),
   resumeUrl: z.url().refine((value) => new URL(value).protocol === 'wss:'),
 });
+
+const modelList = MODELS.map(
+  (id) => `- \`${id}\`${id === DEFAULT_MODEL ? ' (default)' : ''}`,
+).join('\n');
 
 const acknowledge = (interaction: string, token: string) =>
   createInteractionResponse(
@@ -243,9 +248,9 @@ export class DiscordkitGateway extends DurableObject<Env> {
       const conversation = await conversationFor(this.env, message);
       const content =
         choice === undefined
-          ? `This conversation uses \`${await conversation.currentModel()}\`.`
+          ? `This conversation uses \`${await conversation.currentModel()}\`. Available models:\n${modelList}`
           : `This conversation will use \`${await conversation.selectModel(
-              choice === DEFAULT_CHOICE ? undefined : choice,
+              choice === 'default' ? undefined : choice,
             )}\` from the next reply.`;
       await createInteractionResponse(
         {
