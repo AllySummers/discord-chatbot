@@ -87,7 +87,11 @@ const serveMeme = (imageUrl: string, type: string) => {
 
 const messageId = '100000000000000006';
 // Serves the channel check and one message in the given channel.
-const serveMessage = (attachments: unknown[], channelId: string) =>
+const serveMessage = (
+  attachments: unknown[],
+  channelId: string,
+  poll?: unknown,
+) =>
   vi.stubGlobal(
     'fetch',
     vi.fn<typeof fetch>().mockImplementation(async (input) =>
@@ -99,6 +103,7 @@ const serveMessage = (attachments: unknown[], channelId: string) =>
             author: { id: '100000000000000005', username: 'someone' },
             content: '',
             attachments,
+            poll,
           }),
     ),
   );
@@ -200,6 +205,89 @@ describe('Discord tools', () => {
       ['chart.png', 1],
       ['data.csv', 2],
     ]);
+  });
+
+  it('posts a native poll', async () => {
+    const fetchMock = serveDiscord();
+    await runTool('discord_create_poll', {
+      question: 'Lunch?',
+      answers: [
+        { text: 'Pizza', emoji: '🍕' },
+        { text: 'Soup', emoji: '<:soup:100000000000000007>' },
+        { text: 'Neither' },
+      ],
+      multi_select: true,
+    });
+    const body = JSON.parse(posts(fetchMock)[0]!.body as string);
+    expect(body.poll).toEqual({
+      question: { text: 'Lunch?' },
+      answers: [
+        { poll_media: { text: 'Pizza', emoji: { name: '🍕' } } },
+        {
+          poll_media: { text: 'Soup', emoji: { id: '100000000000000007' } },
+        },
+        { poll_media: { text: 'Neither' } },
+      ],
+      duration: 24,
+      allow_multiselect: true,
+    });
+  });
+
+  it.each([
+    ['counts missing answers as zero', [{ id: 2, count: 3 }], [0, 3]],
+    ['does not mistake unknown results for no votes', undefined, [null, null]],
+  ])('reads poll votes: %s', async (_name, counts, votes) => {
+    serveMessage([], '100000000000000002', {
+      question: { text: 'Lunch?' },
+      answers: ['Pizza', 'Soup'].map((text, index) => ({
+        answer_id: index + 1,
+        poll_media: { text },
+      })),
+      expiry: '2026-12-27T00:00:00+00:00',
+      allow_multiselect: false,
+      ...(counts && {
+        results: { is_finalized: true, answer_counts: counts },
+      }),
+    });
+    await expect(
+      runTool('discord_get_message', { message: messageId }),
+    ).resolves.toMatchObject({
+      poll: {
+        question: 'Lunch?',
+        answers: [
+          { text: 'Pizza', votes: votes[0] },
+          { text: 'Soup', votes: votes[1] },
+        ],
+        results_final: counts !== undefined,
+      },
+    });
+  });
+
+  it.each([
+    ['its own', '100000000000000004', true],
+    ["someone else's", '100000000000000005', false],
+  ])('ends a poll early only if it is %s', async (_name, author, ends) => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        id: messageId,
+        channel_id: '100000000000000002',
+        author: { id: author, username: 'author' },
+        content: '',
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const [outcome] = await Promise.allSettled([
+      runTool('discord_end_poll', { owned_message: messageId }),
+    ]);
+    expect(outcome.status).toBe(ends ? 'fulfilled' : 'rejected');
+    const ended = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        init?.method === 'POST' &&
+        String(url).endsWith(
+          `/channels/100000000000000002/polls/${messageId}/expire`,
+        ),
+    );
+    expect(ended).toHaveLength(ends ? 1 : 0);
   });
 
   it('downloads the attachments of an earlier message', async () => {
