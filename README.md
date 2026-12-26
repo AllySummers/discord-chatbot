@@ -46,7 +46,7 @@ Each server, channel and thread can have a mode, saved in the Gateway Durable Ob
 
 **`/channel-mode`** sets the mode of the channel or thread it is used in, and by default needs Manage Channels. **`/server-mode`** sets it for the whole server, and needs Manage Server. Leave out the option to see the current mode. A thread uses its own mode, then its parent channel's, then the server's, so a channel set to `ambient` stays on in a server set to `off`. Pick `Default` to remove a channel's or thread's own mode. Forum posts are threads, but a forum itself can't have a mode because commands only run inside its posts. Work already accepted when the mode changes still finishes.
 
-**New servers start off.** In a server not in `DISCORD_GUILD_IDS`, only `DISCORD_OWNER_ID` can turn the bot on, with `/server-mode`, because the bot spends the owner's money. After that, anyone Discord lets use the commands can change the modes, so remove the bot from a server to withdraw it for good. A saved server mode replaces the one from `DISCORD_GUILD_IDS`.
+**New servers start off.** In a server not in `DISCORD_GUILD_IDS`, only `DISCORD_OWNER_ID` can turn the bot on, with `/server-mode`, because the bot spends the owner's money. After that, anyone Discord lets use the commands can change the modes, so to withdraw the bot, remove it from the server while the Gateway is running. If it is invited again, the owner has to turn it back on. A saved server mode replaces the one from `DISCORD_GUILD_IDS`.
 
 A mode is not a privacy setting: the bot can still read a channel that is `off` when asked from another channel. Deny it View Channel to prevent that.
 

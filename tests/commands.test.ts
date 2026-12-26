@@ -9,6 +9,7 @@ const newGuild = '100000000000000009';
 const bot = '100000000000000002';
 const channel = '100000000000000004';
 const thread = '100000000000000006';
+const hiddenChannel = '100000000000000012';
 const user = '100000000000000005';
 const owner = '100000000000000008';
 
@@ -59,7 +60,9 @@ const replies: Record<string, unknown> = {
   },
 };
 const fetchMock = vi.fn<typeof fetch>(async (input) =>
-  Response.json(replies[new URL(String(input)).pathname] ?? {}),
+  String(input).endsWith(`/channels/${hiddenChannel}`)
+    ? Response.json({ message: 'Missing Access' }, { status: 403 })
+    : Response.json(replies[new URL(String(input)).pathname] ?? {}),
 );
 /** The body of the request to a Discord path, once it has been made. */
 const requestTo = (path: string) =>
@@ -223,6 +226,15 @@ describe('slash commands', () => {
     await expect(runCommand('server-mode')).resolves.toContain('`off`');
   });
 
+  it('still answers in a channel the bot cannot see', async () => {
+    const hidden = { channel_id: hiddenChannel };
+    await setMode('channel-mode', 'off');
+    await setMode('channel-mode', 'mentions', hidden);
+    await expect(setMode('channel-mode', 'default', hidden)).resolves.toContain(
+      'Saved.',
+    );
+  });
+
   it('ignores clicks while off', async () => {
     const click = {
       token: 'token',
@@ -262,5 +274,12 @@ describe('slash commands', () => {
     await expect(takesIn(where)).resolves.toEqual(mentionsOnly);
     await setMode('server-mode', 'ambient', where);
     await expect(takesIn(where)).resolves.toEqual(everything);
+
+    await dispatch('GUILD_DELETE', { id: newGuild, unavailable: true });
+    await expect(takesIn(where)).resolves.toEqual(everything);
+    // Removing the bot takes back the approval.
+    await dispatch('GUILD_DELETE', { id: newGuild });
+    await dispatch('GUILD_CREATE', { id: newGuild });
+    await expect(takesIn(where)).resolves.toEqual(nothing);
   });
 });

@@ -37,6 +37,10 @@ const guildCreate = z.object({
   type: z.literal('GUILD_CREATE'),
   data: z.object({ id: z.string() }),
 });
+const guildDelete = z.object({
+  type: z.literal('GUILD_DELETE'),
+  data: z.object({ id: z.string(), unavailable: z.boolean().optional() }),
+});
 const WATCHDOG_MS = 60_000;
 const sessionSchema = z.object({
   sessionId: z.string().min(1),
@@ -98,7 +102,6 @@ export class DiscordkitGateway extends DurableObject<Env> {
   private enabled = false;
   private starting = false;
   private readonly registered = new Set<string>();
-  private readonly parents = new Map<string, string | undefined>();
   private sessionWrites: Promise<void> = Promise.resolve();
   private fatalWrite: Promise<void> = Promise.resolve();
 
@@ -221,6 +224,17 @@ export class DiscordkitGateway extends DurableObject<Env> {
         const guild = guildCreate.safeParse({ type, data });
         if (guild.success) {
           this.ctx.waitUntil(this.registerCommands(guild.data.data.id));
+          return;
+        }
+        const left = guildDelete.safeParse({ type, data });
+        if (left.success) {
+          const { id, unavailable } = left.data.data;
+          // An outage also sends this event, but with `unavailable` set.
+          if (!unavailable) {
+            this.registered.delete(id);
+            // Forget the owner's approval, so a new invite needs it again.
+            saveMode(this.ctx.storage.kv, { guildId: id });
+          }
           return;
         }
         // Each parser rejects the event types it does not handle.
@@ -349,17 +363,21 @@ export class DiscordkitGateway extends DurableObject<Env> {
     return (parent && loadMode(kv, { guildId, channelId: parent })) || server;
   }
 
-  /** A thread's channel. For a channel it is the category, which has no mode. */
+  /**
+   * A thread's channel. For a channel it is the category, which has no mode.
+   * Saved for good: threads never move, and a changed category doesn't matter.
+   */
   private async parentOf(channelId: string): Promise<string | undefined> {
-    if (!this.parents.has(channelId)) {
+    const { kv } = this.ctx.storage;
+    const key = `parent:${channelId}`;
+    let parent = kv.get<string>(key);
+    if (parent === undefined) {
       configureDiscord(this.env.DISCORD_BOT_TOKEN);
       const channel = await getChannel({ channel: channelId });
-      this.parents.set(
-        channelId,
-        ('parentId' in channel && channel.parentId) || undefined,
-      );
+      parent = ('parentId' in channel && channel.parentId) || '';
+      kv.put(key, parent);
     }
-    return this.parents.get(channelId);
+    return parent || undefined;
   }
 
   private async ifActive(
@@ -421,7 +439,10 @@ export class DiscordkitGateway extends DurableObject<Env> {
         choice === 'default' ? undefined : choice,
       );
     }
-    const mode = await this.channelMode(guildId, channelId);
+    const mode = await this.channelMode(guildId, channelId).catch(() => null);
+    if (!mode) {
+      return `${choice ? 'Saved. ' : ''}No mode is set here, and I could not check the parent channel.`;
+    }
     const source = loadMode(kv, { guildId, channelId })
       ? 'set here'
       : 'from the parent channel or server';
