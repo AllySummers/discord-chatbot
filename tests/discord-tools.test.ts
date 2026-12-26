@@ -263,6 +263,33 @@ describe('Discord tools', () => {
     });
   });
 
+  it.each([
+    ['its own', '100000000000000004', true],
+    ["someone else's", '100000000000000005', false],
+  ])('ends a poll early only if it is %s', async (_name, author, ends) => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        id: messageId,
+        channel_id: '100000000000000002',
+        author: { id: author, username: 'author' },
+        content: '',
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const [outcome] = await Promise.allSettled([
+      runTool('discord_end_poll', { owned_message: messageId }),
+    ]);
+    expect(outcome.status).toBe(ends ? 'fulfilled' : 'rejected');
+    const ended = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        init?.method === 'POST' &&
+        String(url).endsWith(
+          `/channels/100000000000000002/polls/${messageId}/expire`,
+        ),
+    );
+    expect(ended).toHaveLength(ends ? 1 : 0);
+  });
+
   it('downloads the attachments of an earlier message', async () => {
     const file = {
       id: '100000000000000007',

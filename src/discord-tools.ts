@@ -6,6 +6,7 @@ import {
   deleteMessage,
   deleteOwnReaction,
   editMessage,
+  endPoll,
   getChannel,
   getChannelMessage,
   getChannelMessages,
@@ -551,7 +552,7 @@ const tools = {
   }),
   discord_create_poll: tool({
     description:
-      'Post a native Discord poll in the current channel. You MUST call discord_start_typing first, every time. Discord counts the votes and posts the results when the poll ends. Polls cannot be edited. To read the votes at any time, use discord_get_message with the returned message_id.',
+      'Post a native Discord poll in the current channel. You MUST call discord_start_typing first, every time. Discord counts the votes and posts the results when the poll ends. Polls cannot be edited, but discord_end_poll ends one early. To read the votes at any time, use discord_get_message with the returned message_id.',
     schema: z.strictObject({
       question: z.string().trim().min(1).max(300),
       answers: z
@@ -568,7 +569,9 @@ const tools = {
         .min(1)
         .max(768)
         .default(24)
-        .describe('How long the poll stays open, up to 32 days.'),
+        .describe(
+          'How long the poll stays open, in whole hours up to 32 days. For less than an hour, use 1 and schedule an agent task to end it.',
+        ),
       multi_select: z
         .boolean()
         .default(false)
@@ -596,6 +599,18 @@ const tools = {
         args.reply_to,
       );
       return { message_id: sent.id };
+    },
+  }),
+  discord_end_poll: tool({
+    description:
+      'End a poll previously posted by this bot in the current channel, before its time is up. Discord then posts the results. This cannot be undone.',
+    schema: z.strictObject({ owned_message: messageIdSchema }),
+    write: true,
+    execute: async (context, args) => {
+      const request = await checkOwnedMessage(context, args.owned_message);
+      context.ensureActive();
+      await endPoll(request);
+      return { message_id: args.owned_message };
     },
   }),
   meme_search_templates: tool({
