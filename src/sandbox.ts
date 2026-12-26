@@ -5,11 +5,26 @@ import type { Env } from './env';
 
 const IDLE_MS = 300_000;
 
-/** The sandbox's only way out: web requests, sent as this Worker's own. */
+/**
+ * The sandbox's only way out: web requests, sent as this Worker's own. Requests
+ * to GitHub get the bot's token here, so the container never holds it.
+ */
 export class SandboxEgress extends WorkerEntrypoint<Env> {
-  // oxlint-disable-next-line class-methods-use-this -- the runtime calls it
   public override fetch(request: Request) {
-    return fetch(request);
+    const { protocol, host } = new URL(request.url);
+    const token = this.env.GITHUB_TOKEN;
+    // git takes the token as a password; the API takes it as it is.
+    const authorization = {
+      'github.com': `Basic ${btoa(`x-access-token:${token}`)}`,
+      'api.github.com': `Bearer ${token}`,
+      'uploads.github.com': `Bearer ${token}`,
+    }[host];
+    if (protocol !== 'https:' || !authorization) {
+      return fetch(request);
+    }
+    const headers = new Headers(request.headers);
+    headers.set('Authorization', authorization);
+    return fetch(new Request(request, { headers }));
   }
 }
 
@@ -107,7 +122,14 @@ export class Sandbox extends DurableObject<Env> {
     const process = await this.executor.exec(command, {
       cwd: '/root',
       // Only PATH comes from the image once deployed; Docker passes the rest.
-      env: { HOME: '/root', MISE_DATA_DIR: '/mise' },
+      env: {
+        HOME: '/root',
+        MISE_DATA_DIR: '/mise',
+        // mise's gh won't run in a clone whose mise config it doesn't trust.
+        MISE_TRUSTED_CONFIG_PATHS: '/',
+        // gh won't run without a token. SandboxEgress replaces this one.
+        GH_TOKEN: 'added-by-sandbox-egress',
+      },
       stderr: 'combined',
       ...(stdin && { stdin }),
     });
