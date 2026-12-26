@@ -7,6 +7,7 @@ import {
   generationOptions,
   loadModel,
   modelFor,
+  MODELS,
   saveModel,
 } from '../src/model';
 
@@ -22,10 +23,11 @@ const memoryKv = () => {
 describe('model choice', () => {
   it('uses the default until a listed model is saved, and can return to it', () => {
     const kv = memoryKv();
+    const other = MODELS.find((id) => id !== DEFAULT_MODEL)!;
     expect(loadModel(kv)).toBe(DEFAULT_MODEL);
-    saveModel(kv, 'claude-haiku-5-5');
+    saveModel(kv, other);
     expect(() => saveModel(kv, 'claude-unlisted')).toThrow('Unknown model.');
-    expect(loadModel(kv)).toBe('claude-haiku-5-5');
+    expect(loadModel(kv)).toBe(other);
     saveModel(kv);
     expect(loadModel(kv)).toBe(DEFAULT_MODEL);
     kv.put('conversation:model', 'claude-withdrawn');

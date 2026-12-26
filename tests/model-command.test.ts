@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { discord } from '@discordkit/client';
 import { DiscordkitGateway } from '../src/discordkit-gateway';
 import type { Env } from '../src/env';
-import { DEFAULT_MODEL, loadModel, saveModel } from '../src/model';
+import { DEFAULT_MODEL, loadModel, MODELS, saveModel } from '../src/model';
 
 const guild = '100000000000000001';
 const bot = '100000000000000002';
@@ -124,11 +124,10 @@ describe('/model', () => {
   });
 
   it('shows, changes and resets the model', async () => {
+    const other = MODELS.find((id) => id !== DEFAULT_MODEL)!;
     await expect(runCommand()).resolves.toContain(DEFAULT_MODEL);
-    await expect(choose('claude-opus-5-6')).resolves.toContain(
-      'claude-opus-5-6',
-    );
-    await expect(runCommand()).resolves.toContain('claude-opus-5-6');
+    await expect(choose(other)).resolves.toContain(other);
+    await expect(runCommand()).resolves.toContain(other);
     await expect(choose('default')).resolves.toContain(DEFAULT_MODEL);
     await expect(runCommand()).resolves.toContain(DEFAULT_MODEL);
   });

@@ -1,6 +1,6 @@
 # Discord + Cloudflare Think
 
-Single-persona Discord bot, running live in Discord, though not every feature has been verified there. It deploys to the `duckpond` Worker at `duckpond.ay.ms`. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. **Only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
+Single-persona Discord bot, running live in Discord, though not every feature has been verified there. It deploys to the `duckpond` Worker at `duckpond.ay.ms`. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. Apart from answers to `/model`, **only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
 
 ```text
 Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC

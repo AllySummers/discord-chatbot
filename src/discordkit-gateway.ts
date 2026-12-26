@@ -258,8 +258,10 @@ export class DiscordkitGateway extends DurableObject<Env> {
         },
         { anonymous: true },
       );
-    } catch {
-      console.error('discord-gateway: model command failed');
+    } catch (error) {
+      console.error('discord-gateway: model command failed', {
+        reason: describeDiscordRestError(error),
+      });
     }
   }
 
