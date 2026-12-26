@@ -24,7 +24,13 @@ import { discordTools, fixedMessageCall } from './discord-tools';
 import type { Env } from './env';
 import { Executions, turnMetadata, type DiscordTurn } from './executions';
 import { GITHUB_SERVER, GITHUB_URL, githubTools } from './github';
-import { generationOptions, loadModel, modelFor, saveModel } from './model';
+import {
+  generationOptions,
+  loadModel,
+  modelFor,
+  saveModel,
+  type ModelId,
+} from './model';
 import {
   inServer,
   memoryCommand,
@@ -138,12 +144,17 @@ export class Conversation extends Think<Env> {
     return modelFor(this.env, loadModel(this.ctx.storage.kv));
   }
 
+  public currentModel() {
+    return loadModel(this.ctx.storage.kv);
+  }
+
   /**
    * Changes this conversation's model from its next turn. Omit the ID to follow
-   * the default. Nothing calls this yet; it is for a future command.
+   * the default.
    */
-  public selectModel(id?: string) {
+  public selectModel(id?: ModelId) {
     saveModel(this.ctx.storage.kv, id);
+    return this.currentModel();
   }
 
   public override configureSession(session: Session) {

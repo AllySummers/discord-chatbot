@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { MODEL_CHOICES } from './commands';
 import type { Env } from './env';
 
 export const snowflakePattern = /^\d{17,20}$/;
@@ -229,8 +230,8 @@ const interactionSchema = z.object({
 });
 
 /**
- * The checks and fields that clicks and modal submissions share. Both are
- * explicit requests from a person.
+ * The checks and fields that clicks, modal submissions and commands share. All
+ * are explicit requests from a person.
  */
 const interactionRequest = (
   d: z.output<typeof interactionSchema>,
@@ -319,6 +320,39 @@ export const parseGatewayInteraction = (
       interactionMessageId: d.message.id,
     },
   };
+};
+
+const modelCommandSchema = z.object({
+  type: z.literal('GATEWAY_INTERACTION_CREATE'),
+  data: interactionSchema.extend({
+    type: z.literal(2),
+    data: z.object({
+      name: z.enum(['model', 'models']),
+      options: z.array(z.object({ value: z.enum(MODEL_CHOICES) })).optional(),
+    }),
+  }),
+});
+
+/** `/model` has a `choice`. `/models` doesn't, as it only shows them. */
+export const parseModelCommand = (
+  event: unknown,
+  env: Pick<Env, 'DISCORD_GUILD_IDS' | 'DISCORD_APPLICATION_ID'>,
+):
+  | {
+      message: ChannelMessage;
+      token: string;
+      choice?: (typeof MODEL_CHOICES)[number];
+    }
+  | undefined => {
+  const parsed = modelCommandSchema.safeParse(event);
+  if (!parsed.success) {
+    return;
+  }
+  const d = parsed.data.data;
+  const message = interactionRequest(d, env);
+  return (
+    message && { message, token: d.token, choice: d.data.options?.[0]?.value }
+  );
 };
 
 const modalSubmissionSchema = z.object({

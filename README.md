@@ -1,6 +1,6 @@
 # Discord + Cloudflare Think
 
-Single-persona Discord bot, running live in Discord, though not every feature has been verified there. It deploys to the `duckpond` Worker at `duckpond.ay.ms`. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. **Only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
+Single-persona Discord bot, running live in Discord, though not every feature has been verified there. It deploys to the `duckpond` Worker at `duckpond.ay.ms`. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. Apart from answers to `/model` and `/models`, **only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
 
 ```text
 Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
@@ -36,7 +36,11 @@ Authenticate the **cf** CLI before deployment. Deploying restarts running conver
 
 ## Model and limits
 
-The model is set in [`src/model.ts`](src/model.ts), not in the environment. `MODELS` lists what a conversation may use and `DEFAULT_MODEL` (`claude-sonnet-5-6`) is what it uses unless another was saved. `Conversation.selectModel(id)` saves a choice per channel or thread from its next turn, and `selectModel()` returns to the default. Nothing calls it yet: there is no command or public route.
+The model is set in [`src/model.ts`](src/model.ts), not in the environment. `MODELS` lists what a conversation may use and `DEFAULT_MODEL` is what it uses unless another was chosen with `/model`.
+
+**`/models`** shows the current model and lists the available ones. **`/model`** changes it for that channel or thread from the next reply. Pick `Default` to follow `DEFAULT_MODEL` again. Threads don't inherit their channel's choice. Everyone in the channel sees the answers.
+
+Anyone can use `/models`. By default `/model` needs the Manage Channels permission, because models differ in cost. To change who can use either, open **Server Settings > Integrations** in Discord and select the bot. Discord enforces this, and the bot has no check of its own. The Gateway registers both commands every time it connects, with one request per server in `DISCORD_GUILD_IDS`, so they need no separate step after a deploy.
 
 **Claude** runs through Cloudflare AI Gateway with your own Anthropic key, so Anthropic bills your Claude Console account. Before the first deploy:
 

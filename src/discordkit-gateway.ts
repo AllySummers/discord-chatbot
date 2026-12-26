@@ -1,4 +1,5 @@
 import {
+  bulkOverwriteGuildApplicationCommands,
   createInteractionResponse,
   getCurrentUser,
   InteractionCallbackType,
@@ -6,13 +7,18 @@ import {
 import { GatewayConnection } from '@discordkit/gateway';
 import { DurableObject } from 'cloudflare:workers';
 import * as z from 'zod';
+import { COMMANDS } from './commands';
+import { describeDiscordRestError } from './discord-rest';
 import { configureDiscord } from './discordkit-rest';
 import type { Env } from './env';
+import { DEFAULT_MODEL, MODELS } from './model';
 import {
   type ChannelMessage,
+  guildIds,
   parseGatewayInteraction,
   parseGatewayMessage,
   parseModalSubmission,
+  parseModelCommand,
 } from './policy';
 import { conversationFor } from './routing';
 
@@ -29,6 +35,10 @@ const sessionSchema = z.object({
   sequence: z.number().int().nonnegative(),
   resumeUrl: z.url().refine((value) => new URL(value).protocol === 'wss:'),
 });
+
+const modelList = MODELS.map(
+  (id) => `- \`${id}\`${id === DEFAULT_MODEL ? ' (default)' : ''}`,
+).join('\n');
 
 const acknowledge = (interaction: string, token: string) =>
   createInteractionResponse(
@@ -165,6 +175,11 @@ export class DiscordkitGateway extends DurableObject<Env> {
       connection.onDispatch(({ type, data }) => {
         // Each parser rejects the event types it does not handle.
         const event = { type: `GATEWAY_${type}`, data };
+        const command = parseModelCommand(event, this.env);
+        if (command) {
+          this.ctx.waitUntil(this.handleModelCommand(command));
+          return;
+        }
         const submission = parseModalSubmission(event, this.env);
         if (submission) {
           this.ctx.waitUntil(this.handleModalSubmission(submission));
@@ -195,11 +210,63 @@ export class DiscordkitGateway extends DurableObject<Env> {
       );
       this.connection = connection;
       connection.connect();
+      this.ctx.waitUntil(this.registerCommands());
     } catch {
       console.error('discord-gateway: connection attempt failed');
       this.connection = null;
     } finally {
       this.starting = false;
+    }
+  }
+
+  /** Runs on every connection, so a deploy updates the commands by itself. */
+  private async registerCommands(): Promise<void> {
+    await Promise.all(
+      guildIds(this.env).map(async (guild) => {
+        try {
+          await bulkOverwriteGuildApplicationCommands({
+            application: this.env.DISCORD_APPLICATION_ID,
+            guild,
+            body: COMMANDS,
+          });
+        } catch (error) {
+          console.error('discord-gateway: command registration failed', {
+            guild,
+            reason: describeDiscordRestError(error),
+          });
+        }
+      }),
+    );
+  }
+
+  private async handleModelCommand({
+    message,
+    token,
+    choice,
+  }: NonNullable<ReturnType<typeof parseModelCommand>>): Promise<void> {
+    try {
+      const conversation = await conversationFor(this.env, message);
+      const content =
+        choice === undefined
+          ? `This conversation uses \`${await conversation.currentModel()}\`. Available models:\n${modelList}`
+          : `This conversation will use \`${await conversation.selectModel(
+              choice === 'default' ? undefined : choice,
+            )}\` from the next reply.`;
+      await createInteractionResponse(
+        {
+          interaction: message.id,
+          token,
+          body: {
+            type: InteractionCallbackType.CHANNEL_MESSAGE_WITH_SOURCE,
+            data: { content },
+          },
+        },
+        { anonymous: true },
+      );
+    } catch (error) {
+      console.error('discord-gateway: model command failed', {
+        reason: describeDiscordRestError(error),
+      });
     }
   }
 
