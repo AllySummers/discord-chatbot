@@ -8,6 +8,7 @@ Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
                                              |-- durable submissions, session, memory
                                              |-- AI SDK model + Computer workspace
                                              |-- Sandbox DO -> one Linux container per conversation
+                                             |-- Delegate sub-agents (Think) on a model it chooses
                                              |-- guarded Discord REST / MemeGen tools, Memeboat and GitHub MCP
                                              `-- Agent Scheduler -> durable callbacks
 ```
@@ -91,6 +92,15 @@ Regular posts allow user mentions only. No automatic reply pings, role or everyo
 - `codemode` runs JavaScript in a Dynamic Worker with read-only `/workspace`, no custom modules, host tools, parent bindings or network.
 
 For `codemode`, `globalOutbound: null` resolves to egress `none` and a loader setting of `globalOutbound: null` in the published backend. Limits include 1 second CPU, 3 seconds default/5 seconds maximum wall time, 64 capability calls and 16 KiB result/stdio limits. File tools can still write independently; no aggregate disk quota. Check account eligibility and sandbox behaviour before use.
+
+### Delegates
+
+The `delegate` tool hands one task to a sub-agent ([`src/delegate.ts`](src/delegate.ts)) on any model in [`src/model.ts`](src/model.ts). The conversation picks the model for each task, whatever `/model` is set to. It reports back to the conversation, which posts the result.
+
+- **Access:** it uses the conversation's own workspace and sandbox, plus web search and fetch. It reaches GitHub through `git` and `gh` in the sandbox. It has no Discord, meme, memory, scheduling or GitHub MCP tools, and can't delegate further. Its instructions are in [`prompts/delegate.md`](prompts/delegate.md); it doesn't see `prompts/agent.md` or the conversation.
+- **Limits:** 3 per turn, which can run at the same time, 40 model steps and 10 minutes each. The conversation waits for it, so it also has to finish 2 minutes before the turn's 15-minute deadline. A delegate that runs out of time or steps may lose its answer, but files it saved stay.
+- **Cost:** anyone who can talk to the bot can cause it to delegate, on any listed model. There is no daily limit beyond the ones on turns.
+- **History:** each delegate keeps its own transcript in the conversation's Durable Object. It is deleted after 7 days, on a later message there. Nothing shows it in Discord.
 
 ### Sandbox
 

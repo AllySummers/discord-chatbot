@@ -44,7 +44,7 @@ export const readFile = async (
   return new Response(await fs.readFile(path)).arrayBuffer();
 };
 
-/** Tools for the web, and for the sandbox and its files. */
+/** The tools a conversation shares with its delegates. */
 export const workTools = (
   env: Env,
   fs: WorkspaceFiles,

@@ -7,11 +7,13 @@ import {
 import type { ContextConfig } from 'agents/context';
 import type { Schedule } from 'agents/schedules';
 import { createCompactFunction } from 'agents/sessions';
-import { generateText } from 'ai';
+import { generateText, tool } from 'ai';
+import type * as z from 'zod';
 // oxlint-disable-next-line import/extensions -- Vite raw asset
 import prompt from '../prompts/agent.md?raw';
 import { pruneAttachments, saveAttachments } from './attachments';
 import type { StoredModal } from './components';
+import { Delegate, delegateInput } from './delegate';
 import { discordTools, fixedMessageCall } from './discord-tools';
 import type { Env } from './env';
 import { Executions, turnMetadata, type DiscordTurn } from './executions';
@@ -36,6 +38,10 @@ import { createWorkspace } from './workspace';
 const MINUTE = 60_000;
 const DAY = 1440 * MINUTE;
 const MAX_RUN_MS = 15 * MINUTE;
+const MAX_DELEGATE_MS = 10 * MINUTE;
+/** Kept back from a turn's deadline, so the bot can still post the result. */
+const REPLY_MS = 2 * MINUTE;
+const MAX_DELEGATES_PER_TURN = 3;
 const sydney = new Intl.DateTimeFormat('en-AU', {
   dateStyle: 'full',
   timeStyle: 'long',
@@ -44,6 +50,11 @@ const sydney = new Intl.DateTimeFormat('en-AU', {
 
 /** One Think session, memory block and workspace per guild + actual channel ID. */
 export class Conversation extends Think<Env> {
+  public static override options = {
+    // After a restart, a delegate is given up on if it is silent for this long.
+    // The default is shorter than a sandbox command may take.
+    agentToolReattachNoProgressTimeoutMs: 6 * MINUTE,
+  };
   public override storeMessages = false;
   public override storeTools = false;
   public override sendReasoning = false;
@@ -55,7 +66,9 @@ export class Conversation extends Think<Env> {
   public override waitForMcpConnections = { timeout: 5000 };
   public override workspace = createWorkspace(this.ctx, this.env);
   private lastAdmissionCleanup = 0;
-  private lastAttachmentPrune = 0;
+  private lastPrune = 0;
+  /** The latest turn to delegate, and if a restart cut it off meanwhile. */
+  private delegated = { eventId: '', calls: 0, resumed: false };
   private readonly executions = new Executions(this.ctx.storage, this.env, {
     schedules: {
       create: (task, at) => this.createSchedule(task, at),
@@ -215,6 +228,15 @@ export class Conversation extends Think<Env> {
     return parsed.data;
   }
 
+  /** The turn that a restart cut off, before Think makes it active again. */
+  private async interruptedTurn() {
+    const [submission] = await this.listSubmissions({
+      status: ['running'],
+      limit: 1,
+    });
+    return turnMetadata.parse(submission?.metadata);
+  }
+
   public override async beforeTurn(ctx: TurnContext) {
     const turn = await this.running(ctx.requestId);
     const timeout = turn.deadline - Date.now();
@@ -226,6 +248,10 @@ export class Conversation extends Think<Env> {
   }
 
   public override async beforeToolCall(ctx: ToolCallContext) {
+    // It checks the turn itself, because a restart can repeat it.
+    if (ctx.toolName === 'delegate') {
+      return;
+    }
     const turn = await this.running(ctx.requestId);
     if (ctx.toolName === 'set_context' && !turn.memoryRequest) {
       return {
@@ -244,11 +270,76 @@ export class Conversation extends Think<Env> {
       ...githubTools(this.mcp),
       ...discordTools(async (call) => {
         const turn = await this.running();
-        const recovering = this.activeTurn?.trigger.startsWith('recovery-');
+        const { eventId, resumed } = this.delegated;
+        // A turn cut off while it waited for a delegate can still post the result.
+        const recovering =
+          this.activeTurn?.trigger.startsWith('recovery-') &&
+          !(resumed && eventId === turn.eventId);
         return this.executions.run(turn, call, recovering);
       }),
       ...workTools(this.env, this.workspace.fs, this.sandbox),
+      delegate: {
+        ...tool({
+          description:
+            'Hand a self-contained task to a separate agent on a model you choose, and wait for its answer. It has the web, workspace and sandbox tools, with git and gh signed in, but not Discord, memes, memory or this conversation. Allows 3 calls per turn, which can run together, for up to 10 minutes each.',
+          inputSchema: delegateInput,
+          execute: (input, { toolCallId, abortSignal }) =>
+            this.delegate(input, toolCallId, abortSignal),
+        }),
+        recovery: 'rerun' as const,
+      },
     };
+  }
+
+  private async delegate(
+    input: z.infer<typeof delegateInput>,
+    toolCallId: string,
+    signal: AbortSignal | undefined,
+  ) {
+    // After a restart, Think repeats an unfinished call before its turn is
+    // active, and the same run ID picks up the same delegate.
+    const resumed = !this.activeTurn;
+    const { eventId, deadline } = resumed
+      ? await this.interruptedTurn()
+      : await this.running();
+    const timeLeft = Math.min(
+      deadline - REPLY_MS - Date.now(),
+      MAX_DELEGATE_MS,
+    );
+    // Counted without awaiting, because calls can arrive together.
+    if (this.delegated.eventId !== eventId) {
+      this.delegated = { eventId, calls: 0, resumed };
+    }
+    if (!resumed && this.delegated.calls >= MAX_DELEGATES_PER_TURN) {
+      throw new Error('This turn has no delegate calls left.');
+    }
+    if (!resumed && timeLeft < MINUTE) {
+      throw new Error('This turn has too little time left to delegate.');
+    }
+    this.delegated.calls += 1;
+    const runId = `${eventId}:${toolCallId}`;
+    const timer = setTimeout(
+      () => void this.cancelAgentTool(runId, 'It ran out of time.'),
+      timeLeft,
+    );
+    try {
+      const { status, summary, error } = await this.runAgentTool(Delegate, {
+        input,
+        runId,
+        parentToolCallId: toolCallId,
+        signal,
+        // Nobody watches it work, so don't stream every chunk here.
+        eventDelivery: 'terminal',
+      });
+      if (status !== 'completed' || !summary) {
+        throw new Error(
+          `The delegate did not finish: ${error ?? 'it stopped without reporting back.'} It may have already changed files or GitHub, so check before trying again.`,
+        );
+      }
+      return summary;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private get sandbox() {
@@ -408,8 +499,11 @@ export class Conversation extends Think<Env> {
       return;
     }
     const now = Date.now();
-    if (now - this.lastAttachmentPrune >= MINUTE * 60) {
-      this.lastAttachmentPrune = now;
+    if (now - this.lastPrune >= MINUTE * 60) {
+      this.lastPrune = now;
+      await this.clearAgentToolRuns({ olderThan: now - 7 * DAY }).catch(() =>
+        console.warn('delegate: cleanup failed'),
+      );
       await pruneAttachments(this.workspace.fs, now).catch(() =>
         console.warn('discord: attachment cleanup failed'),
       );
