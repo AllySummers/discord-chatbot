@@ -1,6 +1,6 @@
 # Discord + Cloudflare Think
 
-Single-persona Discord bot, running live in Discord, though not every feature has been verified there. It deploys to the `duckpond` Worker at `duckpond.ay.ms`. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. Apart from answers to `/model` and `/models`, **only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
+Single-persona Discord bot, running live in Discord, though not every feature has been verified there. It deploys to the `duckpond` Worker at `duckpond.ay.ms`. The bot can join ordinary conversation, react, answer a mention or pingless reply, or stay silent. Apart from answers to `/model`, `/models` and `/site`, **only Discord tool calls produce visible output**; no automatic posting of reasoning, final text or tool results.
 
 ```text
 Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
@@ -15,10 +15,10 @@ Discord -> patched Discordkit Gateway DO -> private getAgentByName RPC
 ## Manual setup
 
 1. Keep one bot token per Worker. Enable Message Content Intent, View Channel, Read Message History, Send Messages, Add Reactions, Attach Files, Create Polls and Send Messages in Threads as needed.
-2. `cp .env.example .env.config` and fill in application/bot ID and `DISCORD_GUILD_IDS`, a comma-separated list of server IDs. Inviting the bot to a server is not enough: it ignores any server not in the list, and changes need a deploy. Optionally set `DISCORD_OWNER_ID` for recognition, not extra permissions. The bot works in **every channel and thread it can see in those servers**, including private and new ones. Discord's permissions are the only limit: to keep it out of a channel, deny the bot View Channel there. With Administrator it sees everything. Messages in private channels go to the model provider too. DMs are ignored.
+2. `cp .env.example .env.config` and fill in application/bot ID and `DISCORD_GUILD_IDS`, a comma-separated list of server IDs. Inviting the bot to a server is not enough: it ignores any server not in the list, and changes need a deploy. Optionally set `DISCORD_OWNER_ID` for recognition. Its only extra permission is deleting anyone's [generated site](#generated-sites). The bot works in **every channel and thread it can see in those servers**, including private and new ones. Discord's permissions are the only limit: to keep it out of a channel, deny the bot View Channel there. With Administrator it sees everything. Messages in private channels go to the model provider too. DMs are ignored.
 3. By default every one of those channels gets ambient inference, so the bot can join in without being mentioned. Channels it can read but not post in still cost money, so hide those from it. To turn this off everywhere, set `DISCORD_AMBIENT=false` in `.env.config` and deploy. The bot then only answers mentions, replies to it and interactions, and runs scheduled tasks. Other recent messages may still be sent to the model as context. The bot can also **read any channel it can see, from any channel in the same server**, so someone in a public channel can ask it about a private one. Nothing checks whether the person asking has access. What it reads stays in that conversation's transcript, files and summaries, even if permissions change later.
 4. Create a GitHub account for the bot and a token for it (see [GitHub](#github)).
-5. Put only `DISCORD_BOT_TOKEN`, `GITHUB_TOKEN` and a different random `GATEWAY_ADMIN_SECRET` (at least 32 characters) in ignored `.dev.vars` for local use and `.env.deploy` for deployment. For Claude, store your Anthropic key in AI Gateway, not in these files (see [Model and limits](#model-and-limits)). Never put secrets in `.env.config` or the prompt.
+5. Put only `DISCORD_BOT_TOKEN`, `GITHUB_TOKEN`, a different random `GATEWAY_ADMIN_SECRET` (at least 32 characters) and, only for [sites on Workers for Platforms](#optional-backend-workers-for-platforms), `SITES_API_TOKEN` in ignored `.dev.vars` for local use and `.env.deploy` for deployment. For Claude, store your Anthropic key in AI Gateway, not in these files (see [Model and limits](#model-and-limits)). Never put secrets in `.env.config` or the prompt.
 
 ```sh
 mise install
@@ -32,7 +32,7 @@ mise run deploy --dry-run  # cf deploy --dry-run
 mise run deploy            # cf deploy with the secrets in .env.deploy
 ```
 
-Authenticate the **cf** CLI before deployment. Deploying restarts running conversations and the Gateway so they pick up the new code straight away, which can interrupt a reply in progress. On a new Worker the Gateway starts disabled; later deploys leave it on or off as it was. `GET /health` is public. Use `POST /admin/gateway/start`, `/status` or `/stop` with `Authorization: Bearer <GATEWAY_ADMIN_SECRET>`. No public agent router, chat, webhook or tool endpoints. Stopping the Gateway does not cancel scheduled or already accepted work. See [Gateway recovery](docs/gateway.md) and the [smoke checklist](docs/discord-smoke.md).
+Authenticate the **cf** CLI before deployment. Deploying restarts running conversations and the Gateway so they pick up the new code straight away, which can interrupt a reply in progress. On a new Worker the Gateway starts disabled; later deploys leave it on or off as it was. `GET /health` is public, and so is `GET /sites/<name>` when generated sites are on. Use `POST /admin/gateway/start`, `/status` or `/stop` with `Authorization: Bearer <GATEWAY_ADMIN_SECRET>`. No public agent router, chat, webhook or tool endpoints. Stopping the Gateway does not cancel scheduled or already accepted work. See [Gateway recovery](docs/gateway.md) and the [smoke checklist](docs/discord-smoke.md).
 
 ## Model and limits
 
@@ -114,6 +114,47 @@ The bot has its own GitHub account and may do anything that account's token allo
 3. Save it as `GITHUB_TOKEN` in `.env.deploy` (and `.dev.vars` for local use). To replace it, change the value and deploy again.
 
 **The token is the only limit.** Anyone who can talk to the bot can direct it, and so can text it reads. GitHub calls don't count towards the custom call and write limits, have no repeat protection and aren't restricted to you. Don't use a token from your own account or add the bot to repositories you wouldn't let the channel change. The Agents SDK stores the token as plain text in each conversation's Durable Object. The shell and the model never receive it, so `git push` from the shell doesn't work.
+
+### Generated sites
+
+`/site create` makes a small web page from a description and replies with its public link, `https://duckpond.ay.ms/sites/<name>`. `/site delete` removes one. Both are **off by default** and have not been tried against Cloudflare. They need Manage Channels unless you change that under **Server Settings > Integrations**.
+
+The model writes one HTML page, and never server code. By default the bot keeps that page in [Workers KV](https://developers.cloudflare.com/kv/concepts/how-kv-works/), and `/sites/<name>` in this Worker returns it.
+
+**KV needs nothing beyond the Workers Paid plan the bot already runs on.** The plan [includes](https://developers.cloudflare.com/kv/platform/pricing/) 10 million reads, 1 million writes and 1 million deletes a month and 1 GB of storage. After that, reads cost $0.50 per million, writes and deletes $5 per million and storage $0.50 per GB a month. Each visit that reaches the Worker is one read, even if the site doesn't exist. The bot's own limits keep it to 30 writes a day and about 5 MB. Writing each page also costs model usage.
+
+To turn sites on:
+
+1. Create a KV namespace used for nothing else: `cf kv namespaces create --title duckpond-sites`.
+2. Set `SITES_KV_ID` in `.env.config` to the ID it prints. `cloudflare.config.ts` then binds the namespace as `SITES_KV`.
+3. Optionally set `SITES_EXPIRY_DAYS`, from 1 to 999. The default is 30.
+4. Run `mise run deploy`. `/site` appears when the Gateway reconnects.
+
+- **Isolation:** pages are untrusted but come from the bot's own domain, so each is served with a [`sandbox` Content Security Policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/sandbox). Its scripts run in an origin of their own, without cookies or storage. Network requests, forms, pop-ups, dialogs and outside files are blocked. It can still link to or redirect visitors to other sites. The headers are in [`src/site-serving.ts`](src/site-serving.ts).
+- **Limits:** each person can have 3 sites and make 1 a minute and 5 a day. Everyone together can have 50 sites and make 30 a day. Failed attempts count towards the rate limits. Descriptions are 10 to 1,500 characters and pages up to 100 KB. These are in [`src/sites.ts`](src/sites.ts). Visits have no rate limit.
+- **Content:** anyone can open a site, and nobody reviews it first. The model is told not to imitate real sites or ask for personal details, but nothing checks that.
+- **Expiry:** KV deletes a page after `SITES_EXPIRY_DAYS`, which also frees its name and its maker's place. Changing the setting affects only new sites.
+- **Deleting:** a site's maker or `DISCORD_OWNER_ID` can delete it. To change one, delete it and make it again. The old page can stay visible for a couple of minutes, because [KV](https://developers.cloudflare.com/kv/concepts/how-kv-works/) and browsers each cache it for about a minute. If you delete a page straight from KV, the bot counts it until it expires or `/site delete` is run.
+- **Turning it off:** clear `SITES_KV_ID` and deploy. Links stop working, and the pages stay in KV until they expire.
+
+#### Optional backend: Workers for Platforms
+
+This keeps each page as a Worker of its own instead. It does nothing more for today's static pages, but would suit sites that run their own server code. [`src/site-platform.ts`](src/site-platform.ts) wraps the page in a Worker that only returns it, and uploads that to a [dispatch namespace](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/how-workers-for-platforms-works/).
+
+**Workers for Platforms is a separate purchase**, not part of the $5 Workers Paid plan. It is [$25 a month](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/reference/pricing/) (USD) with 1,000 scripts, 20 million requests and 60 million CPU milliseconds included. To use it:
+
+1. Buy it in the Cloudflare dashboard under **Workers for Platforms**.
+2. Create a namespace used for nothing else, because an upload replaces any Worker with the same name: `cf workers-for-platforms dispatch-namespaces create --name duckpond-sites-staging`. Leave out `--trusted-workers`.
+3. Under **Account API Tokens**, create a token with only the [Workers Namespace Editor](https://developers.cloudflare.com/workers/authorization/workers-for-platforms/) role, scoped to that namespace. Save it as `SITES_API_TOKEN` in `.env.deploy`.
+4. In `.env.config`, set `SITES_BACKEND=platform`, `SITES_NAMESPACE` to the namespace's name and `SITES_ACCOUNT_ID` to your Cloudflare account ID, then deploy.
+
+The limits and browser restrictions are the same. The differences:
+
+- A site's Worker has no bindings or secrets. Each visit may use [10 ms of CPU and 1 subrequest](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/custom-limits/).
+- Sites don't expire. To remove every site at once, use Cloudflare's API to [delete Workers by tag](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/reference/platform-examples/): `discord-site`, or `user-<Discord user ID>` for one person's. The bot still counts sites removed that way until `/site delete` is run for each.
+- To turn it off, clear `SITES_BACKEND` and deploy. The sites stay in the namespace until you delete them.
+
+Delete existing sites before switching backends. They aren't moved, their links stop working and the bot still counts them.
 
 ## Compatibility notes
 

@@ -28,4 +28,16 @@ export interface Env {
   DISCORD_OWNER_ID?: string;
   /** Only `true` lets the bot join in without being addressed. */
   DISCORD_AMBIENT: string;
+  /** Where generated sites are kept. Unset while they are off. */
+  SITES_BACKEND?: 'kv' | 'platform';
+  SITES_ORIGIN?: string;
+  /** Set only for the `kv` backend. */
+  SITES_KV?: KVNamespace;
+  SITES_EXPIRY_DAYS?: string;
+  /** This and the rest are set only for the `platform` backend. */
+  SITES?: DispatchNamespace;
+  /** Can only edit Workers in `SITES_NAMESPACE`. Never passed to a site. */
+  SITES_API_TOKEN?: string;
+  SITES_NAMESPACE?: string;
+  SITES_ACCOUNT_ID?: string;
 }

@@ -1,10 +1,13 @@
 import { Hono } from 'hono';
 import type { Env } from './env';
 import { guildIds, snowflake } from './policy';
+import { serveSite } from './site-serving';
 
 const app = new Hono<{ Bindings: Env }>();
 
 app.get('/health', (c) => c.json({ status: 'ok' }));
+
+app.get('/sites/:name', (c) => serveSite(c.env, c.req.param('name')));
 
 app.post('/admin/gateway/:action', async (c) => {
   const { env } = c;

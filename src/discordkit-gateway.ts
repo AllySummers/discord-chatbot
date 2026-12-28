@@ -1,13 +1,14 @@
 import {
   bulkOverwriteGuildApplicationCommands,
   createInteractionResponse,
+  editOriginalInteractionResponse,
   getCurrentUser,
   InteractionCallbackType,
 } from '@discordkit/client';
 import { GatewayConnection } from '@discordkit/gateway';
 import { DurableObject } from 'cloudflare:workers';
 import * as z from 'zod';
-import { COMMANDS } from './commands';
+import { COMMANDS, SITE_COMMANDS } from './commands';
 import { describeDiscordRestError } from './discord-rest';
 import { configureDiscord } from './discordkit-rest';
 import type { Env } from './env';
@@ -19,8 +20,11 @@ import {
   parseGatewayMessage,
   parseModalSubmission,
   parseModelCommand,
+  parseSiteCommand,
 } from './policy';
 import { conversationFor } from './routing';
+import { siteBackend } from './site-serving';
+import { runSiteCommand } from './sites';
 
 const gatewayInfo = z.object({
   url: z.url().refine((value) => new URL(value).protocol === 'wss:'),
@@ -180,6 +184,11 @@ export class DiscordkitGateway extends DurableObject<Env> {
           this.ctx.waitUntil(this.handleModelCommand(command));
           return;
         }
+        const site = siteBackend(this.env) && parseSiteCommand(event, this.env);
+        if (site) {
+          this.ctx.waitUntil(this.handleSiteCommand(site));
+          return;
+        }
         const submission = parseModalSubmission(event, this.env);
         if (submission) {
           this.ctx.waitUntil(this.handleModalSubmission(submission));
@@ -221,13 +230,16 @@ export class DiscordkitGateway extends DurableObject<Env> {
 
   /** Runs on every connection, so a deploy updates the commands by itself. */
   private async registerCommands(): Promise<void> {
+    const body = siteBackend(this.env)
+      ? [...COMMANDS, ...SITE_COMMANDS]
+      : COMMANDS;
     await Promise.all(
       guildIds(this.env).map(async (guild) => {
         try {
           await bulkOverwriteGuildApplicationCommands({
             application: this.env.DISCORD_APPLICATION_ID,
             guild,
-            body: COMMANDS,
+            body,
           });
         } catch (error) {
           console.error('discord-gateway: command registration failed', {
@@ -265,6 +277,50 @@ export class DiscordkitGateway extends DurableObject<Env> {
       );
     } catch (error) {
       console.error('discord-gateway: model command failed', {
+        reason: describeDiscordRestError(error),
+      });
+    }
+  }
+
+  /**
+   * Runs in this object because there is only one, so its storage can hold the
+   * limits for every server.
+   */
+  private async handleSiteCommand({
+    message,
+    token,
+    command,
+  }: NonNullable<ReturnType<typeof parseSiteCommand>>): Promise<void> {
+    try {
+      // Discord wants an answer within 3 seconds, and a site takes longer.
+      await createInteractionResponse(
+        {
+          interaction: message.id,
+          token,
+          body: {
+            type: InteractionCallbackType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE,
+          },
+        },
+        { anonymous: true },
+      );
+      const content = await runSiteCommand(
+        {
+          env: this.env,
+          kv: this.ctx.storage.kv,
+          userId: message.author.id,
+        },
+        command,
+      );
+      await editOriginalInteractionResponse(
+        {
+          application: this.env.DISCORD_APPLICATION_ID,
+          token,
+          body: { content },
+        },
+        { anonymous: true },
+      );
+    } catch (error) {
+      console.error('discord-gateway: site command failed', {
         reason: describeDiscordRestError(error),
       });
     }

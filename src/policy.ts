@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { MODEL_CHOICES } from './commands';
 import type { Env } from './env';
+import type { SiteCommand } from './sites';
 
 export const snowflakePattern = /^\d{17,20}$/;
 
@@ -352,6 +353,51 @@ export const parseModelCommand = (
   const message = interactionRequest(d, env);
   return (
     message && { message, token: d.token, choice: d.data.options?.[0]?.value }
+  );
+};
+
+const siteCommandSchema = z.object({
+  type: z.literal('GATEWAY_INTERACTION_CREATE'),
+  data: interactionSchema.extend({
+    type: z.literal(2),
+    data: z.object({
+      name: z.literal('site'),
+      options: z.tuple([
+        z.object({
+          name: z.enum(['create', 'delete']),
+          options: z.array(z.object({ name: z.string(), value: z.string() })),
+        }),
+      ]),
+    }),
+  }),
+});
+
+/** Checks the shape only. `runSiteCommand` explains a bad name or prompt. */
+export const parseSiteCommand = (
+  event: unknown,
+  env: Pick<Env, 'DISCORD_GUILD_IDS' | 'DISCORD_APPLICATION_ID'>,
+):
+  | { message: ChannelMessage; token: string; command: SiteCommand }
+  | undefined => {
+  const parsed = siteCommandSchema.safeParse(event);
+  if (!parsed.success) {
+    return;
+  }
+  const d = parsed.data.data;
+  const message = interactionRequest(d, env);
+  const [{ name: action, options }] = d.data.options;
+  const option = (key: string) =>
+    options.find((entry) => entry.name === key)?.value ?? '';
+  const name = option('name');
+  return (
+    message && {
+      message,
+      token: d.token,
+      command:
+        action === 'create'
+          ? { action, name, prompt: option('prompt') }
+          : { action, name },
+    }
   );
 };
 
