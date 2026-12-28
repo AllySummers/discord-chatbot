@@ -50,6 +50,7 @@ const getSite = vi.fn<DispatchNamespace['get']>(
 );
 const env = {
   ...secrets,
+  SITES_BACKEND: 'platform',
   AI: { fetch: model },
   SITES: { get: getSite },
   SITES_NAMESPACE: 'staging',

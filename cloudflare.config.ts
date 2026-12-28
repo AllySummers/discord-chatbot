@@ -2,11 +2,50 @@ import { bindings, defineConfig, defineContainer, exports } from 'cf/config';
 
 const worker = 'duckpond';
 const domain = 'duckpond.ay.ms';
-// Turns /site on. Needs the Workers for Platforms plan, so it is off by default.
-const sites = process.env.SITES_NAMESPACE;
-if (sites && !process.env.SITES_ACCOUNT_ID) {
-  throw new Error('SITES_NAMESPACE also needs SITES_ACCOUNT_ID.');
-}
+
+/** Bindings for /site. It stays off until its backend's settings are filled in. */
+const siteBindings = () => {
+  const {
+    SITES_BACKEND: backend = '',
+    SITES_KV_ID: id,
+    SITES_EXPIRY_DAYS: days = '',
+    SITES_NAMESPACE: namespace,
+    SITES_ACCOUNT_ID: account,
+  } = process.env;
+  const origin = bindings.text(`https://${domain}`);
+  switch (backend || 'kv') {
+    case 'kv':
+      if (!id) {
+        return {};
+      }
+      if (days && !/^[1-9]\d{0,2}$/.test(days)) {
+        throw new Error('SITES_EXPIRY_DAYS must be from 1 to 999.');
+      }
+      return {
+        SITES_BACKEND: bindings.text('kv'),
+        SITES_ORIGIN: origin,
+        SITES_KV: bindings.kv({ id }),
+        SITES_EXPIRY_DAYS: bindings.text(days || '30'),
+      };
+    case 'platform':
+      if (!namespace || !account) {
+        throw new Error(
+          'SITES_BACKEND=platform needs SITES_NAMESPACE and SITES_ACCOUNT_ID.',
+        );
+      }
+      return {
+        SITES_BACKEND: bindings.text('platform'),
+        SITES_ORIGIN: origin,
+        SITES: bindings.dispatchNamespace({ namespace }),
+        SITES_API_TOKEN: bindings.secret(),
+        SITES_NAMESPACE: bindings.text(namespace),
+        SITES_ACCOUNT_ID: bindings.text(account),
+      };
+    default:
+      throw new Error('SITES_BACKEND must be kv or platform.');
+  }
+};
+
 const sandbox = defineContainer({
   name: 'duckpond-sandbox',
   schedulingPolicy: 'durable-object',
@@ -52,13 +91,7 @@ export default defineConfig({
       DISCORD_GUILD_IDS: bindings.text(process.env.DISCORD_GUILD_IDS ?? ''),
       DISCORD_OWNER_ID: bindings.text(process.env.DISCORD_OWNER_ID ?? ''),
       DISCORD_AMBIENT: bindings.text(process.env.DISCORD_AMBIENT || 'true'),
-      ...(sites && {
-        SITES: bindings.dispatchNamespace({ namespace: sites }),
-        SITES_API_TOKEN: bindings.secret(),
-        SITES_NAMESPACE: bindings.text(sites),
-        SITES_ACCOUNT_ID: bindings.text(process.env.SITES_ACCOUNT_ID ?? ''),
-        SITES_ORIGIN: bindings.text(`https://${domain}`),
-      }),
+      ...siteBindings(),
     },
     exports: {
       DiscordGatewayDO: exports.durableObject({ storage: 'sqlite' }),

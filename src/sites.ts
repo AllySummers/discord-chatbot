@@ -1,7 +1,8 @@
 import { generateText } from 'ai';
 import type { Env } from './env';
 import { DEFAULT_MODEL, generationOptions, modelFor } from './model';
-import { removeSite, SITE_NAME, SiteError, uploadSite } from './site-platform';
+import { SITE_NAME, type SiteBackend, SiteError } from './site-backend';
+import { siteBackend } from './site-serving';
 
 const MINUTE = 60_000;
 const DAY = 1440 * MINUTE;
@@ -20,7 +21,7 @@ export const SITE_LIMITS = {
 
 const INSTRUCTIONS = `Build one small, self-contained web page from the user's description.
 Reply with only the HTML document, from <!doctype html> to </html>, without Markdown or commentary.
-Put all CSS and JavaScript inline. External files, network requests, form submissions, cookies and browser storage are blocked, so don't use them. Draw images with CSS, inline SVG or data: URLs.
+Put all CSS and JavaScript inline. External files, network requests, form submissions, pop-ups, alert(), confirm(), prompt(), cookies and browser storage are blocked, so don't use them. Draw images with CSS, inline SVG or data: URLs.
 Keep it under 20,000 characters, readable on a phone and accessible.
 Never imitate a real organisation's or person's site, or ask visitors for passwords, payment details or personal information.`;
 
@@ -33,13 +34,18 @@ interface Site {
   userId: string;
   /** While a build or removal is running. Zero once it has finished. */
   busyUntil: number;
+  /** When the backend removes the page by itself, if it does. */
+  expiresAt?: number;
 }
-interface SiteContext {
+interface SiteRequest {
   env: Env;
   /** Shared by every server, so the limits are too. */
   kv: SyncKvStorage;
   /** Who ran the command. */
   userId: string;
+}
+interface SiteContext extends SiteRequest {
+  backend: SiteBackend;
 }
 interface Attempt {
   userId: string;
@@ -49,7 +55,11 @@ interface Attempt {
 const SITES_KEY = 'sites';
 const ATTEMPTS_KEY = 'site-attempts';
 
-const loadSites = (kv: SyncKvStorage) => kv.get<Site[]>(SITES_KEY) ?? [];
+/** Leaves out expired sites, which frees their names and their makers' places. */
+const loadSites = (kv: SyncKvStorage) =>
+  (kv.get<Site[]>(SITES_KEY) ?? []).filter(
+    ({ expiresAt }) => !expiresAt || expiresAt > Date.now(),
+  );
 
 /** Replaces a site's record, or removes it if there is no new one. */
 const saveSite = (kv: SyncKvStorage, name: string, site?: Site) =>
@@ -130,22 +140,33 @@ const generateSite = async (env: Env, prompt: string) => {
   return parseSite(text);
 };
 
-const publish = async ({ env, kv }: SiteContext, site: Site, html: string) => {
+const publish = async (
+  { backend, kv }: SiteContext,
+  site: Site,
+  html: string,
+) => {
+  const { name, userId } = site;
+  /** Counted from after the upload, so the record outlives the page. */
+  const finish = () => {
+    const expiresAt = backend.lifetimeMs && Date.now() + backend.lifetimeMs;
+    saveSite(kv, name, { ...site, busyUntil: 0, expiresAt });
+    return expiresAt;
+  };
   try {
-    await uploadSite(env, { ...site, html });
-    saveSite(kv, site.name, { ...site, busyUntil: 0 });
+    await backend.publish({ name, userId, html });
+    return finish();
   } catch (error) {
     console.error('sites: upload failed', { reason: String(error) });
     // A timed-out upload may still have gone through.
     try {
-      await removeSite(env, site.name);
+      await backend.remove(name);
     } catch {
-      saveSite(kv, site.name, { ...site, busyUntil: 0 });
+      finish();
       throw new SiteError(
-        `Publishing failed, and part of the site may remain. Remove it with \`/site delete\` before trying \`${site.name}\` again.`,
+        `Publishing failed, and part of the site may remain. Remove it with \`/site delete\` before trying \`${name}\` again.`,
       );
     }
-    saveSite(kv, site.name);
+    saveSite(kv, name);
     throw new SiteError('Publishing the site failed. Try again later.');
   }
 };
@@ -172,11 +193,17 @@ const createSite = async (
     saveSite(kv, name);
     throw error;
   }
-  await publish(context, site, html);
-  return `Your site is ready: ${env.SITES_ORIGIN}/sites/${name}\nAnyone with the link can open it.`;
+  const expiresAt = await publish(context, site, html);
+  const expiry = expiresAt
+    ? ` It expires on <t:${Math.floor(expiresAt / 1000)}:D>.`
+    : '';
+  return `Your site is ready: ${env.SITES_ORIGIN}/sites/${name}\nAnyone with the link can open it.${expiry}`;
 };
 
-const deleteSite = async ({ env, kv, userId }: SiteContext, name: string) => {
+const deleteSite = async (
+  { env, backend, kv, userId }: SiteContext,
+  name: string,
+) => {
   const site = loadSites(kv).find((other) => other.name === name);
   if (!site) {
     throw new SiteError(`There is no site called \`${name}\`.`);
@@ -189,7 +216,7 @@ const deleteSite = async ({ env, kv, userId }: SiteContext, name: string) => {
   }
   saveSite(kv, name, { ...site, busyUntil: Date.now() + BUSY_MS });
   try {
-    await removeSite(env, name);
+    await backend.remove(name);
   } catch (error) {
     console.error('sites: removal failed', { reason: String(error) });
     saveSite(kv, name, { ...site, busyUntil: 0 });
@@ -201,7 +228,7 @@ const deleteSite = async ({ env, kv, userId }: SiteContext, name: string) => {
 
 /** Runs `/site` and returns the answer to show in Discord. */
 export const runSiteCommand = async (
-  context: SiteContext,
+  request: SiteRequest,
   command: SiteCommand,
 ): Promise<string> => {
   try {
@@ -210,6 +237,11 @@ export const runSiteCommand = async (
         "Site names have 3 to 32 lowercase letters, digits or hyphens. They start with a letter and don't end with a hyphen.",
       );
     }
+    const backend = siteBackend(request.env);
+    if (!backend) {
+      throw new SiteError('Sites are turned off.');
+    }
+    const context = { ...request, backend };
     return await (command.action === 'create'
       ? createSite(context, command)
       : deleteSite(context, command.name));

@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { Env } from './env';
 import { guildIds, snowflake } from './policy';
-import { serveSite } from './site-platform';
+import { serveSite } from './site-serving';
 
 const app = new Hono<{ Bindings: Env }>();
 

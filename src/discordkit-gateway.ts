@@ -23,7 +23,7 @@ import {
   parseSiteCommand,
 } from './policy';
 import { conversationFor } from './routing';
-import { sitesEnabled } from './site-platform';
+import { siteBackend } from './site-serving';
 import { runSiteCommand } from './sites';
 
 const gatewayInfo = z.object({
@@ -184,8 +184,7 @@ export class DiscordkitGateway extends DurableObject<Env> {
           this.ctx.waitUntil(this.handleModelCommand(command));
           return;
         }
-        const site =
-          sitesEnabled(this.env) && parseSiteCommand(event, this.env);
+        const site = siteBackend(this.env) && parseSiteCommand(event, this.env);
         if (site) {
           this.ctx.waitUntil(this.handleSiteCommand(site));
           return;
@@ -231,7 +230,7 @@ export class DiscordkitGateway extends DurableObject<Env> {
 
   /** Runs on every connection, so a deploy updates the commands by itself. */
   private async registerCommands(): Promise<void> {
-    const body = sitesEnabled(this.env)
+    const body = siteBackend(this.env)
       ? [...COMMANDS, ...SITE_COMMANDS]
       : COMMANDS;
     await Promise.all(
