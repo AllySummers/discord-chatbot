@@ -28,4 +28,11 @@ export interface Env {
   DISCORD_OWNER_ID?: string;
   /** Only `true` lets the bot join in without being addressed. */
   DISCORD_AMBIENT: string;
+  /** Generated sites. All five are set together, or none when it is off. */
+  SITES?: DispatchNamespace;
+  /** Can only edit Workers in `SITES_NAMESPACE`. Never passed to a site. */
+  SITES_API_TOKEN?: string;
+  SITES_NAMESPACE?: string;
+  SITES_ACCOUNT_ID?: string;
+  SITES_ORIGIN?: string;
 }
