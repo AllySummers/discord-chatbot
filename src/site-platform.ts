@@ -11,8 +11,8 @@ const LIMITS = { cpuMs: 10, subRequests: 1 };
 
 /**
  * `sandbox` without `allow-same-origin` gives the page an origin of its own, so
- * its scripts can't act as this Worker's domain. The rest stops it loading files,
- * making requests or submitting forms. It can still navigate away.
+ * its scripts can't act as this Worker's domain. The rest stops it loading
+ * files, making requests or submitting forms. It can still navigate away.
  */
 const CONTENT_SECURITY_POLICY = [
   'sandbox allow-scripts allow-modals',
