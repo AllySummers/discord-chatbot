@@ -26,4 +26,6 @@ export interface Env {
   /** Comma-separated. */
   DISCORD_GUILD_IDS: string;
   DISCORD_OWNER_ID?: string;
+  /** Only `true` lets the bot join in without being addressed. */
+  DISCORD_AMBIENT: string;
 }

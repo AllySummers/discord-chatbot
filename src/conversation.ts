@@ -506,6 +506,7 @@ export class Conversation extends Think<Env> {
     );
     if (!message.explicit) {
       if (
+        this.env.DISCORD_AMBIENT !== 'true' ||
         this.limited('ambient', now) ||
         (
           await this.listSubmissions({
