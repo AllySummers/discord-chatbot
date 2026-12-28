@@ -1,4 +1,3 @@
-import { dirname } from 'node:path';
 import {
   Think,
   type Session,
@@ -8,17 +7,10 @@ import {
 import type { ContextConfig } from 'agents/context';
 import type { Schedule } from 'agents/schedules';
 import { createCompactFunction } from 'agents/sessions';
-import { webFetchTool } from 'agents/webfetch/ai-sdk';
-import { webSearchTool } from 'agents/websearch/ai-sdk';
-import { generateText, tool } from 'ai';
-import * as z from 'zod';
+import { generateText } from 'ai';
 // oxlint-disable-next-line import/extensions -- Vite raw asset
 import prompt from '../prompts/agent.md?raw';
-import {
-  MAX_FILE_BYTES,
-  pruneAttachments,
-  saveAttachments,
-} from './attachments';
+import { pruneAttachments, saveAttachments } from './attachments';
 import type { StoredModal } from './components';
 import { discordTools, fixedMessageCall } from './discord-tools';
 import type { Env } from './env';
@@ -38,6 +30,7 @@ import {
   type ChannelMessage,
 } from './policy';
 import { scheduledTask, type ScheduledTask } from './scheduling';
+import { readFile, workTools } from './work-tools';
 import { createWorkspace } from './workspace';
 
 const MINUTE = 60_000;
@@ -48,17 +41,6 @@ const sydney = new Intl.DateTimeFormat('en-AU', {
   timeStyle: 'long',
   timeZone: 'Australia/Sydney',
 });
-
-/** The path inside the sandbox, or undefined for a workspace path. */
-const sandboxPath = (path: string) => {
-  // Without this, forgetting the prefix would save to the workspace instead.
-  if (!/^(sandbox:|\/workspace)\//.test(path)) {
-    throw new Error(`Start ${path} with "/workspace/" or "sandbox:/".`);
-  }
-  return path.startsWith('sandbox:')
-    ? path.slice('sandbox:'.length)
-    : undefined;
-};
 
 /** One Think session, memory block and workspace per guild + actual channel ID. */
 export class Conversation extends Think<Env> {
@@ -85,7 +67,7 @@ export class Conversation extends Think<Env> {
         { serverId: 'memeboat', name: 'create_meme', arguments: meme },
         { timeout: 20_000 },
       ),
-    readFile: (path) => this.readFile(path),
+    readFile: (path) => readFile(this.workspace.fs, this.sandbox, path),
     saveAttachments: (messageId, attachments) =>
       saveAttachments(this.workspace.fs, this.sandbox, messageId, attachments),
   });
@@ -265,65 +247,12 @@ export class Conversation extends Think<Env> {
         const recovering = this.activeTurn?.trigger.startsWith('recovery-');
         return this.executions.run(turn, call, recovering);
       }),
-      // Plain function tools, so every model in MODELS can use them. A stored
-      // Exa key is used if the gateway has one, otherwise AI Gateway credits.
-      web_search: webSearchTool({
-        binding: this.env.AI,
-        provider: 'exa',
-        limit: 10,
-      }),
-      web_fetch: webFetchTool({ binding: this.env.AI }),
-      sandbox_exec: tool({
-        description:
-          'Run a bash command as root in a real Linux container with mise, git and curl. Files and installed tools stay between calls until the container has been unused for 5 minutes; isNew is true when a command got an empty one. Commands stop after 5 minutes with exit code 124 or 137. All output is returned, so keep it short with tail, grep or a file. Send the output of a background program to a file, or the command may wait for it.',
-        inputSchema: z.strictObject({
-          command: z.string().min(1).max(20_000),
-        }),
-        execute: ({ command }) => this.sandbox.run(command),
-      }),
-      sandbox_copy: tool({
-        description:
-          'Copy one file between the workspace and the sandbox, replacing any file already there. Paths start with "/workspace/", or "sandbox:/" for the sandbox, such as from "/workspace/data.csv" to "sandbox:/root/data.csv". Files can be up to 20 MiB. For a folder or many files, make a tar archive first. isNew is true when the file went into an empty sandbox.',
-        inputSchema: z.strictObject({
-          from: z.string().min(1).max(1000),
-          to: z.string().min(1).max(1000),
-        }),
-        execute: async ({ from, to }) => {
-          const content = await this.readFile(from);
-          return {
-            bytes: content.byteLength,
-            ...(await this.writeFile(to, content)),
-          };
-        },
-      }),
+      ...workTools(this.env, this.workspace.fs, this.sandbox),
     };
   }
 
   private get sandbox() {
     return this.env.SANDBOXES.getByName(this.name);
-  }
-
-  /** Reads a workspace file, or a sandbox file if the path starts `sandbox:/`. */
-  private async readFile(path: string): Promise<ArrayBuffer> {
-    const inSandbox = sandboxPath(path);
-    if (inSandbox) {
-      return this.sandbox.readFile(inSandbox);
-    }
-    const { fs } = this.workspace;
-    if ((await fs.stat(path)).size > MAX_FILE_BYTES) {
-      throw new Error(`${path} is larger than the 20 MiB limit.`);
-    }
-    return new Response(await fs.readFile(path)).arrayBuffer();
-  }
-
-  private async writeFile(path: string, content: ArrayBuffer) {
-    const inSandbox = sandboxPath(path);
-    if (inSandbox) {
-      return this.sandbox.writeFile(inSandbox, content);
-    }
-    const { fs } = this.workspace;
-    await fs.mkdir(dirname(path), { recursive: true });
-    await fs.writeFile(path, new Uint8Array(content));
   }
 
   public openModal(
