@@ -45,6 +45,7 @@ export default defineConfig({
       ),
       DISCORD_GUILD_IDS: bindings.text(process.env.DISCORD_GUILD_IDS ?? ''),
       DISCORD_OWNER_ID: bindings.text(process.env.DISCORD_OWNER_ID ?? ''),
+      DISCORD_AMBIENT: bindings.text(process.env.DISCORD_AMBIENT || 'true'),
     },
     exports: {
       DiscordGatewayDO: exports.durableObject({ storage: 'sqlite' }),
